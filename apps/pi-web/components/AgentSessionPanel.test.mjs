@@ -17,13 +17,13 @@ test("keeps the main session first and makes every agent session selectable", ()
 test("sorts running subagents first and enables search only for larger families", () => {
   assert.match(source, /if \(aRunning !== bRunning\) return aRunning \? -1 : 1/);
   assert.match(source, /subagents\.length > 8/);
-  assert.match(source, /relation\?\.description, relation\?\.profile, session\.name, session\.firstMessage/);
+  assert.match(source, /relation\?\.description, relation\?\.profile, sideLabel, session\.name, session\.firstMessage/);
   assert.match(source, /maxHeight: "min\(58dvh, 480px\)"/);
 });
 
 test("renders as a compact left-positioned dropdown without a centered inner width", () => {
-  assert.match(source, /borderLeft: "1px solid var\(--border\)"/);
-  assert.match(source, /borderRadius: "0 0 6px 6px"/);
+  assert.match(source, /borderRight: "1px solid var\(--border\)"/);
+  assert.match(source, /borderRadius: "0 0 6px 0"/);
   assert.doesNotMatch(source, /maxWidth: 680/);
 });
 

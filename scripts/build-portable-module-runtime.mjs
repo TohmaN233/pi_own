@@ -1,10 +1,13 @@
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
 import { build } from "esbuild";
 import { createJiti } from "jiti";
-import "./build-course-workflow-domain-identity.mjs";
+const selectedModules = process.env.PI_PREPARE_MODE_MODULES?.split(",");
+const selected = (id) => !selectedModules || selectedModules.includes("all") || selectedModules.includes(id);
 
 const repository = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const web = join(repository, "apps", "pi-web");
@@ -12,7 +15,7 @@ const destination = join(web, "runtime", "module-runtimes");
 const hostCapabilities = [
   "file-access", "harness-server", "mode-pack-inventory", "mode-pack-store",
   "portable-mode-pack-registry", "portable-mode-pack-service", "request-security",
-  "rpc-manager", "session-reader", "bundled-domain-workflows",
+  "rpc-manager", "session-reader", "bundled-domain-workflows", "course-workflow-tasks",
 ];
 const hostCapabilitySet = new Set(hostCapabilities);
 
@@ -38,22 +41,26 @@ async function copyDomainWorkflowBundles() {
   }
   const jiti = createJiti(import.meta.url, { tsconfigPaths: true });
   const { readBundledDomainWorkflows } = await jiti.import(join(web, "lib", "bundled-domain-workflows.ts"));
-  const entries = await readBundledDomainWorkflows(source);
+  const sourceManifest = JSON.parse(readFileSync(join(source, "manifest.json"), "utf8"));
+  if (sourceManifest.version !== 1 || !Array.isArray(sourceManifest.workflows)) throw new Error("Invalid source bundled Workflow manifest");
+  const selectedWorkflowIds = new Set([...(selected("course-builder") ? ["course-production"] : []), ...(selected("study-research") ? ["study-explanation"] : [])]);
+  const selectedManifest = { ...sourceManifest, workflows: !selectedModules || selectedModules.includes("all") ? sourceManifest.workflows : sourceManifest.workflows.filter(entry => selectedWorkflowIds.has(entry.id)) };
+  const manifest = Buffer.from(JSON.stringify(selectedManifest));
   mkdirSync(runtimeRoot, { recursive: true });
   const stage = checkedOutput(mkdtempSync(join(runtimeRoot, ".domain-workflows-")));
   try {
-    const manifest = readFileSync(join(source, "manifest.json"));
-    for (const entry of entries) {
-      const bytes = readFileSync(entry.packagePath);
+    for (const entry of selectedManifest.workflows) {
+      if (typeof entry.path !== "string" || !/^[A-Za-z0-9._-]+\.workflow\.json$/u.test(entry.path)) throw new Error("Invalid source bundled Workflow path");
+      const bytes = readFileSync(join(source, entry.path));
       if (createHash("sha256").update(bytes).digest("hex") !== entry.sha256) throw new Error(`Bundled Workflow changed during packaging: ${entry.id}`);
       writeFileSync(join(stage, entry.path), bytes);
     }
     writeFileSync(join(stage, "manifest.json"), manifest);
     const staged = await readBundledDomainWorkflows(stage);
-    if (JSON.stringify(staged.map(({ packagePath, ...entry }) => entry)) !== JSON.stringify(entries.map(({ packagePath, ...entry }) => entry))) throw new Error("Bundled Workflow manifest changed during packaging");
+    if (staged.length !== selectedManifest.workflows.length) throw new Error("Bundled Workflow manifest changed during packaging");
     if (existsSync(target)) rmSync(checkedOutput(target), { recursive: true, force: true });
     renameSync(stage, checkedOutput(target));
-    process.stdout.write(`Bundled domain Workflows: ${entries.length} verified packages copied to Host runtime assets\n`);
+    process.stdout.write(`Bundled domain Workflows: ${staged.length} verified packages copied to Host runtime assets\n`);
   } catch (error) {
     if (existsSync(stage)) rmSync(checkedOutput(stage), { recursive: true, force: true });
     throw error;
@@ -72,9 +79,66 @@ const modules = [
 ];
 function hash(bytes) { return `sha256:${createHash("sha256").update(bytes).digest("hex")}`; }
 function slash(path) { return path.replaceAll("\\", "/"); }
-function assertOutput(path) {
+const pdfRuntimeImport = "pdfjs-dist/legacy/build/pdf.mjs";
+
+/** This is a package-owned external, not an additional Host/platform capability. */
+export function assertPortableRuntimeExternalImports(moduleId, externals, hasPdfRuntime = false) {
+  for (const item of externals) {
+    if (item.startsWith("node:") || hostCapabilities.some((name) => item === `pi-own-host:${name}`)
+      || /^@(?:earendil-works|mariozechner)\/pi-[a-z-]+(?:\/.*)?$/u.test(item)
+      || /^[a-z][a-z_]*(?:\/[a-z_]+)?$/u.test(item)
+      || moduleId === "course-builder" && hasPdfRuntime && item === pdfRuntimeImport) continue;
+    throw new Error(`Portable ${moduleId} runtime has undeclared external module: ${item}`);
+  }
+}
+
+/** Exact local PDF.js package/data/native closure; no install or arbitrary peers. */
+export function stageCoursePdfRuntimeDependencies(stage, { platform = process.platform, arch = process.arch } = {}) {
+  if (platform !== "win32" || arch !== "x64") throw new Error("Course PDF runtime packaging is currently qualified only for win32/x64");
+  const require = createRequire(join(web, "package.json"));
+  const lock = JSON.parse(readFileSync(join(web, "package-lock.json"), "utf8"));
+  const packages = [
+    { name: "pdfjs-dist", entries: ["package.json", "LICENSE", "legacy/build/pdf.mjs", "legacy/build/pdf.worker.mjs", "standard_fonts", "cmaps", "wasm", "iccs"] },
+    { name: "@napi-rs/canvas", entries: ["package.json", "LICENSE", "index.js", "geometry.js", "js-binding.js", "load-image.js", "node-canvas.js"] },
+    { name: "@napi-rs/canvas-win32-x64-msvc", entries: ["package.json", "skia.win32-x64-msvc.node", "icudtl.dat"] },
+  ];
+  const files = [], bundledDependencies = [];
+  for (const spec of packages) {
+    const packagePath = require.resolve(`${spec.name}/package.json`), sourceRoot = dirname(packagePath);
+    const metadata = JSON.parse(readFileSync(packagePath, "utf8")), expected = lock.packages?.[`node_modules/${spec.name}`];
+    if (metadata.name !== spec.name || !expected || metadata.version !== expected.version) throw new Error(`Portable PDF runtime dependency differs from its lock: ${spec.name}`);
+    if (spec.name.endsWith("-win32-x64-msvc") && (!metadata.os?.includes(platform) || !metadata.cpu?.includes(arch))) throw new Error("Canvas native package does not match the qualified target");
+    const copy = (local) => {
+      const input = join(sourceRoot, local), details = lstatSync(input);
+      if (details.isSymbolicLink()) throw new Error(`Linked PDF runtime dependency is not package-owned: ${input}`);
+      if (details.isDirectory()) {
+        for (const name of readdirSync(input).sort()) copy(join(local, name));
+        return;
+      }
+      if (!details.isFile()) throw new Error(`PDF runtime dependency is not a file: ${input}`);
+      const path = slash(join("node_modules", spec.name, local)), output = assertOutput(join(stage, path), stage);
+      const bytes = readFileSync(input);
+      mkdirSync(dirname(output), { recursive: true });
+      writeFileSync(output, bytes, { flag: "wx" });
+      const contentHash = hash(bytes);
+      if (hash(readFileSync(output)) !== contentHash) throw new Error(`PDF runtime dependency changed during staging: ${path}`);
+      files.push({ path, contentHash, bytes: bytes.byteLength });
+    };
+    if (lstatSync(sourceRoot).isSymbolicLink()) throw new Error(`Linked PDF runtime package is not owned: ${sourceRoot}`);
+    for (const entry of spec.entries) copy(entry);
+    bundledDependencies.push({ name: spec.name, version: metadata.version, integrity: expected.integrity, ...(metadata.os ? { platform, arch } : {}) });
+  }
+  if (bundledDependencies[1].version !== bundledDependencies[2].version) throw new Error("Canvas JS/native package versions differ");
+  return { files: files.sort((a, b) => a.path.localeCompare(b.path)), bundledDependencies };
+}
+
+function assertOutput(path, outputRoot = destination) {
   const resolved = resolve(path);
-  if (!resolved.startsWith(`${resolve(destination)}${sep}`)) throw new Error(`Module runtime path escaped its output root: ${resolved}`);
+  if (!resolved.startsWith(`${resolve(outputRoot)}${sep}`)) throw new Error(`Module runtime path escaped its output root: ${resolved}`);
+  for (let cursor = resolved; cursor !== dirname(cursor); cursor = dirname(cursor)) {
+    try { if (lstatSync(cursor).isSymbolicLink()) throw new Error(`Linked module runtime output path: ${cursor}`); }
+    catch (error) { if (error.code !== "ENOENT") throw error; }
+  }
   return resolved;
 }
 function routesFor(moduleId) {
@@ -99,12 +163,14 @@ function entrySource(module, routes) {
   return `${lines.join("\n")}\n`;
 }
 
-async function buildModule(module) {
-  const target = assertOutput(join(destination, module.id));
-  const stage = assertOutput(`${target}.${process.pid}.building`);
+export async function buildModule(module, outputRoot = destination) {
+  const checked = (path) => assertOutput(path, outputRoot);
+  const target = checked(join(outputRoot, module.id));
+  const stage = checked(`${target}.${process.pid}.building`);
   if (existsSync(stage)) throw new Error(`Stale module runtime staging directory: ${stage}`);
   mkdirSync(stage, { recursive: true });
   try {
+    const pdfRuntime = module.id === "course-builder" ? stageCoursePdfRuntimeDependencies(stage) : null;
     const routes = routesFor(module.id);
     const result = await build({
       absWorkingDir: web,
@@ -117,7 +183,7 @@ async function buildModule(module) {
       logLevel: "warning",
       metafile: true,
       banner: { js: 'import { createRequire as __portableCreateRequire } from "node:module"; const require = __portableCreateRequire(import.meta.url);' },
-      external: ["@earendil-works/*", "@mariozechner/*"],
+      external: ["@earendil-works/*", "@mariozechner/*", ...(pdfRuntime ? [pdfRuntimeImport] : [])],
       plugins: [{
         name: "portable-host-capability-boundary",
         setup(plugin) {
@@ -132,12 +198,7 @@ async function buildModule(module) {
     const output = Object.values(result.metafile.outputs)[0];
     if (!output) throw new Error(`No runtime output for ${module.id}`);
     const externals = [...new Set(output.imports.filter((item) => item.external).map((item) => item.path))].sort();
-    for (const item of externals) {
-      if (item.startsWith("node:") || hostCapabilities.some((name) => item === `pi-own-host:${name}`)
-        || /^@(?:earendil-works|mariozechner)\/pi-[a-z-]+(?:\/.*)?$/u.test(item)
-        || /^[a-z][a-z_]*(?:\/[a-z_]+)?$/u.test(item)) continue;
-      throw new Error(`Portable ${module.id} runtime has undeclared external module: ${item}`);
-    }
+    assertPortableRuntimeExternalImports(module.id, externals, !!pdfRuntime);
     const extensionEntries = {};
     for (const id of Object.keys(module.extensions)) {
       const name = `extension-${id}.mjs`;
@@ -145,26 +206,43 @@ async function buildModule(module) {
       extensionEntries[id] = name;
     }
     const names = ["module.mjs", ...Object.values(extensionEntries)];
-    const files = names.map((path) => {
+    const files = [...names.map((path) => {
       const bytes = readFileSync(join(stage, path));
       return { path, contentHash: hash(bytes), bytes: bytes.byteLength };
-    });
+    }), ...(pdfRuntime?.files ?? [])].sort((a, b) => a.path.localeCompare(b.path));
     const manifest = { format: "pi-own-portable-runtime/v1", moduleId: module.id,
       entry: "module.mjs", routes: routes.map((item) => item.route), extensionEntries,
       hostCapabilities: externals.filter((item) => item.startsWith("pi-own-host:")).map((item) => item.slice("pi-own-host:".length)),
-      platformImports: externals.filter((item) => !item.startsWith("pi-own-host:")), files };
+      platformImports: externals.filter((item) => !item.startsWith("pi-own-host:") && item !== pdfRuntimeImport),
+      ...(pdfRuntime ? { bundledDependencies: pdfRuntime.bundledDependencies, targetPlatform: { os: process.platform, arch: process.arch } } : {}), files };
     writeFileSync(join(stage, "runtime-manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);
-    if (existsSync(target)) rmSync(assertOutput(target), { recursive: true, force: true });
+    if (existsSync(target)) rmSync(checked(target), { recursive: true, force: true });
     renameSync(stage, target);
     return manifest;
   } catch (error) {
-    if (existsSync(stage)) rmSync(assertOutput(stage), { recursive: true, force: true });
+    if (existsSync(stage)) rmSync(checked(stage), { recursive: true, force: true });
     throw error;
   }
 }
 
-await copyDomainWorkflowBundles();
-for (const module of modules) {
-  const manifest = await buildModule(module);
-  process.stdout.write(`${module.id}: ${manifest.routes.length} routes, ${Object.keys(manifest.extensionEntries).length} extensions, ${manifest.files.reduce((total, file) => total + file.bytes, 0)} bytes\n`);
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const args = process.argv.slice(2);
+  if (args.length && (args.length !== 2 || args[0] !== "--output-root")) throw new Error("Usage: build-portable-module-runtime.mjs [--output-root .artifacts/<isolated-directory>]");
+  const outputRoot = args.length ? resolve(args[1]) : destination;
+  if (args.length) {
+    const local = relative(join(repository, ".artifacts"), outputRoot);
+    if (!local || isAbsolute(local) || local === ".." || local.startsWith(`..${sep}`)) throw new Error("Isolated portable runtime output must be a dedicated directory beneath .artifacts");
+    process.stdout.write("Isolated runtime build: preserving source identities and active Workflow/runtime assets.\n");
+  } else {
+    if (selected("course-builder")) {
+      const generated = spawnSync(process.execPath, [fileURLToPath(new URL("./build-course-workflow-domain-identity.mjs", import.meta.url))], { stdio: "inherit" });
+      if (generated.error) throw generated.error;
+      if (generated.status !== 0) throw new Error(`Course Workflow identity preparation failed (${generated.signal ?? generated.status})`);
+    }
+    await copyDomainWorkflowBundles();
+  }
+  for (const module of modules.filter((item) => selected(item.id))) {
+    const manifest = await buildModule(module, outputRoot);
+    process.stdout.write(`${module.id}: ${manifest.routes.length} routes, ${Object.keys(manifest.extensionEntries).length} extensions, ${manifest.files.reduce((total, file) => total + file.bytes, 0)} bytes\n`);
+  }
 }

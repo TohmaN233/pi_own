@@ -1,11 +1,11 @@
-import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { existsSync, mkdirSync, readFileSync } from "fs";
 import { dirname, join } from "path";
 import webpush from "web-push";
 import { writePrivateFileAtomicSync } from "./atomic-file";
 import { enLocale } from "./i18n/messages/en";
-import { zhCNLocale } from "./i18n/messages/zh-CN";
+import { getLocalePlugin } from "./i18n/registry";
 import { getAgentDir } from "./session-reader";
+import { hasVisiblePushView } from "./push-presence";
 
 export interface PushSubscriptionRecord {
   endpoint: string;
@@ -27,31 +27,52 @@ interface WebPushEnvironment {
   loadState: () => PushStateFile | null;
   saveState: (state: PushStateFile) => void;
   generateVapidKeys: () => PushStateFile["vapidKeys"];
-  listSessionNames: () => Promise<Map<string, string>>;
+  isSessionVisible?: (endpoint: string, sessionId: string) => boolean;
 }
 
 export interface WebPushNotifier {
   getVapidPublicKey: () => string;
   addSubscription: (subscription: PushSubscriptionRecord) => void;
-  notifySessionComplete: (sessionId: string) => Promise<void>;
+  /** `sessionName` titles the notification; without one it reads "Session complete". */
+  notifySessionComplete: (sessionId: string, sessionName?: string) => Promise<void>;
 }
 
 function stateFilePath(): string {
   return join(getAgentDir(), "web-push.json");
 }
 
+/**
+ * VAPID subject must be a valid `mailto:` or `https:` URL. Apple's push
+ * service rejects requests whose subject is not a syntactically valid URL
+ * (e.g. the previously used `mailto:pi-web@localhost`, which Apple answers
+ * with 403 BadJwtToken), so default to the project homepage and let operators
+ * override it via PI_WEB_PUSH_SUBJECT.
+ */
+export function vapidSubject(): string {
+  const configured = process.env.PI_WEB_PUSH_SUBJECT?.trim();
+  if (configured) return configured;
+  return "https://github.com/agegr/pi-web";
+}
+
+// Ask the push service to deliver immediately. Lower urgencies let idle
+// devices (especially iOS) defer delivery to an arbitrary later window.
+export const PUSH_OPTIONS = { TTL: 2419200, urgency: "high" as const };
+
 function getDefaultEnvironment(): WebPushEnvironment {
   return {
+    isSessionVisible: hasVisiblePushView,
     async send(subscription, payload, vapidKeys) {
       await webpush.sendNotification(
         { endpoint: subscription.endpoint, keys: subscription.keys },
         payload,
         {
           vapidDetails: {
-            subject: "mailto:pi-web@localhost",
+            subject: vapidSubject(),
             publicKey: vapidKeys.publicKey,
             privateKey: vapidKeys.privateKey,
           },
+          TTL: PUSH_OPTIONS.TTL,
+          urgency: PUSH_OPTIONS.urgency,
         },
       );
     },
@@ -70,17 +91,6 @@ function getDefaultEnvironment(): WebPushEnvironment {
       writePrivateFileAtomicSync(path, JSON.stringify(state));
     },
     generateVapidKeys: () => webpush.generateVAPIDKeys(),
-    async listSessionNames() {
-      const names = new Map<string, string>();
-      try {
-        for (const session of await SessionManager.listAll()) {
-          if (session.name) names.set(session.id, session.name);
-        }
-      } catch {
-        // Session list is best-effort; fall back to the generic title.
-      }
-      return names;
-    },
   };
 }
 
@@ -95,10 +105,8 @@ function pushStatusCode(error: unknown): number | undefined {
  * subscribes; unknown locales fall back to English.
  */
 export function localeText(locale: string, key: "sessionComplete" | "taskFinished"): string {
-  if (locale === "zh-CN") {
-    const message = zhCNLocale.messages[key === "sessionComplete" ? "i18n.sessionComplete" : "i18n.taskFinished"];
-    if (message) return message;
-  }
+  const localized = getLocalePlugin(locale)?.messages[key === "sessionComplete" ? "i18n.sessionComplete" : "i18n.taskFinished"];
+  if (localized) return localized;
   const message = enLocale.messages[key === "sessionComplete" ? "i18n.sessionComplete" : "i18n.taskFinished"];
   return message ?? (key === "sessionComplete" ? "Session complete" : "Task finished.");
 }
@@ -125,9 +133,8 @@ export function createWebPushNotifier(environment: WebPushEnvironment): WebPushN
       ];
       saveState();
     },
-    async notifySessionComplete(sessionId) {
+    async notifySessionComplete(sessionId, sessionName) {
       if (state.subscriptions.length === 0) return;
-      const sessionName = (await environment.listSessionNames()).get(sessionId);
       const payloadFor = (locale: string) => ({
         title: sessionName ?? localeText(locale, "sessionComplete"),
         body: localeText(locale, "taskFinished"),
@@ -137,6 +144,9 @@ export function createWebPushNotifier(environment: WebPushEnvironment): WebPushN
 
       let pruned = false;
       for (const subscription of [...state.subscriptions]) {
+        // Do not dispatch a push to a browser already showing this conversation.
+        // Suppress here, not in the worker: delivered iOS pushes must be visible.
+        if (environment.isSessionVisible?.(subscription.endpoint, sessionId)) continue;
         try {
           await environment.send(
             subscription,
@@ -175,7 +185,7 @@ export function addSubscription(subscription: PushSubscriptionRecord): Promise<v
   return getNotifier().then((notifier) => notifier.addSubscription(subscription));
 }
 
-export async function notifySessionComplete(sessionId: string): Promise<void> {
+export async function notifySessionComplete(sessionId: string, sessionName?: string): Promise<void> {
   const notifier = await getNotifier();
-  await notifier.notifySessionComplete(sessionId);
+  await notifier.notifySessionComplete(sessionId, sessionName);
 }

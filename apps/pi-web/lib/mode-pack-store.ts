@@ -1,3 +1,5 @@
+import { assertStartupModeSelection, startupModeSelectionEnabled } from "./startup-mode-admission";
+import { isModeEnabledAtStartup } from "./startup-config";
 import {
   closeSync,
   existsSync,
@@ -20,6 +22,8 @@ import { parseModePackDefinition, parseModePackDraft, parseResourceSnapshot } fr
 import { contentHash, deterministicId, stableStringify } from "../../../packages/harness-core/src/index.ts";
 import {
   compileModePackDraft,
+  ResourceCatalog,
+  BUILTIN_MODE_PACK_DRAFTS,
   inspectModePackAvailability,
   resolveModePackSnapshot,
 } from "../../../packages/profile-resource-host/src/index.ts";
@@ -36,10 +40,10 @@ import {
 import { modePackStorePathFromEnvironment } from "./mode-pack-paths";
 import { bundledCodeModePackage } from "./bundled-code-mode-package";
 import { ensurePortableModePackageArchive, type PortableModePackageSelection } from "./portable-mode-package-install";
-import { readPortableModePackage, withPortableModePackageCandidate } from "./portable-mode-pack-registry";
+import { readPortableModePackage, readPortableModePackageManifest, withPortableModePackageCandidate } from "./portable-mode-pack-registry";
 import { COURSE_BUILDER_DRAFT } from "./course-builder-pack";
 import { courseWorkflowRetirementDraft, needsCourseWorkflowDefinitionMigration, COURSE_WORKFLOW_MIGRATION_MARKER, isBuiltinCourseHostUpgrade } from "./course-workflow-migration";
-import { learningWorkflowDefaultsDraft, needsLearningWorkflowDefaults, LEARNING_WORKFLOW_CONTROL_MARKER } from "./learning-workflow-defaults";
+import { learningWorkflowDefaultsDraft, needsLearningWorkflowDefaults, LEARNING_WORKFLOW_CONTROL_MARKER, isRetiredLearningSkill } from "./learning-workflow-defaults";
 import { studyModePhaseForSnapshot } from "./study-mode-policy";
 import { STUDY_RESEARCH_DRAFTS } from "./study-research-pack";
 
@@ -55,6 +59,8 @@ interface PersistedModePackStore {
   retainedSharedPackageHashes: string[];
   /** Exact archives still required by already committed session snapshots. */
   retainedSnapshotPackageHashes: string[];
+  /** Host-authenticated chronological predecessor package hashes per modePackId. */
+  packageLineage?: Record<string, string[]>;
 }
 
 export interface ModePackListItem {
@@ -69,13 +75,13 @@ export interface ModePackListItem {
 }
 
 function emptyStore(): PersistedModePackStore {
-  return { version: STORE_VERSION, histories: {}, retainedSharedPackageHashes: [], retainedSnapshotPackageHashes: [] };
+  return { version: STORE_VERSION, histories: {}, retainedSharedPackageHashes: [], retainedSnapshotPackageHashes: [], packageLineage: {} };
 }
 
 function parseStore(value: unknown): PersistedModePackStore {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Mode Pack store must be an object");
   const record = value as Record<string, unknown>;
-  for (const key of Object.keys(record)) if (!["version", "histories", "retainedSharedPackageHashes", "retainedSnapshotPackageHashes"].includes(key)) throw new Error(`modePackStore.${key}: unknown field`);
+  for (const key of Object.keys(record)) if (!["version", "histories", "retainedSharedPackageHashes", "retainedSnapshotPackageHashes", "packageLineage"].includes(key)) throw new Error(`modePackStore.${key}: unknown field`);
   for (const key of ["version", "histories"]) if (!(key in record)) throw new Error(`modePackStore.${key}: missing required field`);
   if (record.version !== STORE_VERSION) throw new Error("Unsupported Mode Pack store version");
   if (!record.histories || typeof record.histories !== "object" || Array.isArray(record.histories)) {
@@ -117,7 +123,20 @@ function parseStore(value: unknown): PersistedModePackStore {
   for (const history of Object.values(histories)) for (const prior of history.slice(0, -1)) {
     if (prior.packageContentHash) retainedSnapshotPackageHashes.push(prior.packageContentHash);
   }
-  return { version: STORE_VERSION, histories, retainedSharedPackageHashes, retainedSnapshotPackageHashes: [...new Set(retainedSnapshotPackageHashes)].sort() };
+  const packageLineage: Record<string, string[]> = {};
+  if (record.packageLineage !== undefined) {
+    if (!record.packageLineage || typeof record.packageLineage !== "object" || Array.isArray(record.packageLineage)) {
+      throw new Error("Mode Pack package lineage must be an object");
+    }
+    for (const [modePackId, rawHashes] of Object.entries(record.packageLineage as Record<string, unknown>)) {
+      if (!modePackId.startsWith("custom.") && !EDITABLE_BUILTIN_IDS.has(modePackId)) throw new Error(`Mode Pack lineage id is invalid: ${modePackId}`);
+      if (!Array.isArray(rawHashes)) throw new Error(`Mode Pack lineage must be an array: ${modePackId}`);
+      const hashes = rawHashes.map((item) => assertPortableModePackageContentHash(item, "package lineage hash"));
+      if (new Set(hashes).size !== hashes.length) throw new Error(`Mode Pack lineage contains duplicates: ${modePackId}`);
+      if (hashes.length) packageLineage[modePackId] = hashes;
+    }
+  }
+  return { version: STORE_VERSION, histories, retainedSharedPackageHashes, retainedSnapshotPackageHashes: [...new Set(retainedSnapshotPackageHashes)].sort(), packageLineage };
 }
 
 /** Local source Skills are edited in place. Their old content pin is a signal
@@ -140,6 +159,11 @@ function retainPriorArchive(store: PersistedModePackStore, modePackId: string, n
   const priorHash = store.histories[modePackId]?.at(-1)?.packageContentHash;
   if (priorHash && priorHash !== nextHash) {
     store.retainedSnapshotPackageHashes = [...new Set([...store.retainedSnapshotPackageHashes, priorHash])].sort();
+    if (nextHash) {
+      store.packageLineage ??= {};
+      const existing = (store.packageLineage[modePackId] ?? []).filter((hash) => hash !== priorHash && hash !== nextHash);
+      store.packageLineage[modePackId] = [...existing, priorHash];
+    }
   }
 }
 
@@ -304,14 +328,20 @@ export class ModePackStore {
     return definition ? structuredClone(definition) : null;
   }
 
+  getPackageLineage(modePackId: string): string[] {
+    const store = readStore(this.path);
+    return [...(store.packageLineage?.[modePackId] ?? [])];
+  }
+
   /** Adopt the authorized Course production migration without changing archive
    * bytes. Old session pins remain addressable; unrelated missing files still
    * fail the retained selection's normal catalog validation. */
   async migrateCourseWorkflowDefinition(modePackId: string, cwd: string): Promise<ModePackDefinition | null> {
+    assertStartupModeSelection(this.getCustom(modePackId) ?? modePackId);
     const previous = this.getCustom(modePackId);
     if (!previous) return null;
     if (!previous.components.some(component => component.type === "plugin" && component.id === "course-builder")) return previous;
-    const archive = previous.packageContentHash ? readPortableModePackage(previous.packageContentHash) : null;
+    const archive = previous.packageContentHash ? readPortableModePackageManifest(previous.packageContentHash) : null;
     if (previous.packageContentHash && !archive) throw new Error(`Portable Mode Package is unavailable: ${previous.packageContentHash}`);
     if (!needsCourseWorkflowDefinitionMigration(previous, archive)) return previous;
     const draft = courseWorkflowRetirementDraft(previous, COURSE_BUILDER_DRAFT);
@@ -337,8 +367,32 @@ export class ModePackStore {
 
   /** Versioned policy adoption keeps immutable archive bytes and personal settings. */
   async migrateLearningWorkflowDefinition(modePackId: string, cwd: string): Promise<ModePackDefinition | null> {
-    const previous = await this.migrateCourseWorkflowDefinition(modePackId, cwd);
+    let previous = await this.migrateCourseWorkflowDefinition(modePackId, cwd);
     if (!previous) return null;
+    if (previous.components.some(component => isRetiredLearningSkill(component.type, component.id))) {
+      const original = previous;
+      const { contentHash: _hash, ...base } = original;
+      void _hash;
+      const draft: ModePackDraft = { ...base, revision: original.revision + 1,
+        components: original.components.filter(component => !isRetiredLearningSkill(component.type, component.id))
+          .map(({ version: _version, contentHash: _contentHash, ...component }) => component) };
+      const inventory = await inspectModePackInventory(cwd, original.packageContentHash ? {
+        packageContentHash: original.packageContentHash, selection: modePackDraftSelection(draft), useLatestSharedResources: true,
+      } : {});
+      const errors = inventory.diagnostics.filter(item => item.severity === "error");
+      if (errors.length) throw new Error(errors.map(item => item.message).join("; "));
+      const next = compileModePackDraft(draft, inventory.catalog);
+      previous = await withStoreLock(this.path, () => {
+        const store = readStore(this.path), current = store.histories[modePackId]?.at(-1);
+        if (!current || current.contentHash !== original.contentHash) {
+          if (current && !current.components.some(component => isRetiredLearningSkill(component.type, component.id))) return structuredClone(current);
+          throw new Error(`Learning Skill retirement revision conflict: ${modePackId}`);
+        }
+        store.histories[modePackId] = [next]; writeStore(this.path, store);
+        console.info("[study-workflow] retired superseded learning Skills", { modePackId, previousRevision: original.revision, revision: next.revision });
+        return structuredClone(next);
+      });
+    }
     const identity = { profileId: previous.modePackId, packageContentHash: previous.packageContentHash, instructions: previous.instructions };
     if (!needsLearningWorkflowDefaults(identity)) return previous;
     const phase = studyModePhaseForSnapshot(identity);
@@ -376,6 +430,13 @@ export class ModePackStore {
       const removed = new Set(hashes);
       store.retainedSharedPackageHashes = store.retainedSharedPackageHashes.filter(hash => !removed.has(hash));
       store.retainedSnapshotPackageHashes = store.retainedSnapshotPackageHashes.filter(hash => !removed.has(hash));
+      if (store.packageLineage) {
+        for (const [id, list] of Object.entries(store.packageLineage)) {
+          const next = list.filter((hash) => !removed.has(hash));
+          if (next.length) store.packageLineage[id] = next;
+          else delete store.packageLineage[id];
+        }
+      }
       writeStore(this.path, store);
     });
   }
@@ -477,7 +538,7 @@ export class ModePackStore {
     // A fresh user can clone built-in Coding before any activation. Materialize
     // only its immutable archive and scope it to this draft compilation; npm
     // dependencies remain absent until the custom pack is actually activated.
-    const bundled = draft.packageContentHash === bundledCodeModePackage().packageContentHash
+    const bundled = draft.packageContentHash && isModeEnabledAtStartup("coding") && draft.packageContentHash === bundledCodeModePackage().packageContentHash
       ? bundledCodeModePackage()
       : null;
     if (!bundled) return save();
@@ -501,6 +562,7 @@ export class ModePackStore {
         throw new Error(`Mode Pack ${modePackId} is a phase of module ${layout.moduleId}; delete the complete module`);
       retainPriorArchive(store, modePackId);
       delete store.histories[modePackId];
+      delete store.packageLineage?.[modePackId];
       writeStore(this.path, store);
     });
   }
@@ -524,7 +586,7 @@ export class ModePackStore {
         if (current.revision !== expectedRevisions[id])
           throw new Error(`Mode Pack ${id} revision conflict: expected ${expectedRevisions[id]}, current ${current.revision}`);
       }
-      for (const id of layout.profileIds) { retainPriorArchive(store, id); delete store.histories[id]; }
+      for (const id of layout.profileIds) { retainPriorArchive(store, id); delete store.histories[id]; delete store.packageLineage?.[id]; }
       writeStore(this.path, store);
       return layout.profileIds;
     });
@@ -537,20 +599,30 @@ export class ModePackStore {
     const packs: ModePackListItem[] = [];
     let bundledCode: ModePackDefinition | null = null;
     let bundledCodeError: string | null = null;
-    try { bundledCode = (await inspectModePackInventory(cwd, { includeBundledCode: true })).builtinPacks.coding ?? null; } catch (error) { bundledCodeError = error instanceof Error ? error.message : String(error); }
-    for (let definition of [...Object.values(inventory.builtinPacks), ...(bundledCode ? [bundledCode] : [])].filter((item) => !savedIds.has(item.modePackId)).concat(custom).filter(
+    try { if (isModeEnabledAtStartup("coding")) bundledCode = (await inspectModePackInventory(cwd, { includeBundledCode: true })).builtinPacks.coding ?? null; } catch (error) { bundledCodeError = error instanceof Error ? error.message : String(error); }
+    for (const definition of [...Object.values(inventory.builtinPacks), ...(bundledCode ? [bundledCode] : [])].filter((item) => !savedIds.has(item.modePackId)).concat(custom).filter(
       (item) => item.role === "general" && item.runtimeMode === "general" && !item.courseRequired,
     )) {
       let scopedInventory = inventory;
       try {
         // Migration reads the package just like scoped inventory inspection. A
         // corrupt unselected package must report its error on its own list item.
-        definition = await this.migrateLearningWorkflowDefinition(definition.modePackId, cwd) ?? definition;
-        if (definition.packageContentHash) scopedInventory = await inspectModePackInventory(cwd, {
-          packageContentHash: definition.packageContentHash,
-          selection: modePackDefinitionSelection(definition),
-          ...(definition.modePackId === "coding" ? { includeBundledCode: true } : {}),
-        });
+        if (!startupModeSelectionEnabled(definition)) {
+          packs.push({ definition, builtin: !savedIds.has(definition.modePackId), selectable: false,
+            missingRequiredResources: [], missingOptionalResources: [], identityMismatches: [], packageError: "MODE_DISABLED_AT_STARTUP" });
+          continue;
+        }
+        if (definition.packageContentHash) {
+          const archive = readPortableModePackageManifest(definition.packageContentHash)
+            ?? (definition.modePackId === "coding" ? bundledCodeModePackage() : null);
+          if (!archive) throw new Error(`Portable package is missing: ${definition.packageContentHash}`);
+          // Listing establishes declared identities only. Activation performs the
+          // complete portable payload verification and exact resource binding.
+          scopedInventory = { ...inventory, catalog: new ResourceCatalog(archive.resources.map((entry) => ({
+            kind: entry.kind, id: entry.id, contentHash: entry.contentHash,
+            version: definition.components.find((component) => component.id === entry.id || `workflow:${component.id}` === entry.id)?.version ?? archive.packageContentHash,
+          }))) };
+        }
       } catch (error) {
         packs.push({
           definition,
@@ -574,6 +646,13 @@ export class ModePackStore {
     if (bundledCodeError && !savedIds.has("coding")) packs.push({ definition: {
       version: 1, modePackId: "coding", revision: 1, title: "Coding", description: "Bundled package could not be read", category: "coding", role: "general", runtimeMode: "general", provider: null, model: null, thinkingLevel: "medium", externalKnowledgePolicy: "allow", courseRequired: false, tools: [], components: [], systemPrompt: "Unavailable bundled package.", instructions: [], contentHash: "sha256:unavailable",
     } as ModePackDefinition, builtin: true, selectable: false, missingRequiredResources: [], missingOptionalResources: [], identityMismatches: [], packageError: bundledCodeError });
+    for (const draft of [...Object.values(BUILTIN_MODE_PACK_DRAFTS).filter((item) => item.role === "general" && !item.courseRequired), { ...BUILTIN_MODE_PACK_DRAFTS.general!, modePackId: "coding", title: "Coding", category: "coding", description: "Bundled Coding module (disabled at startup)." }, COURSE_BUILDER_DRAFT, ...STUDY_RESEARCH_DRAFTS]) {
+      if (isModeEnabledAtStartup(draft.modePackId) || packs.some((item) => item.definition.modePackId === draft.modePackId)) continue;
+      // A disabled built-in is metadata only: no Skill reads, extension hashing,
+      // portable image hydration or revision migration.
+      const definition = compileModePackDraft({ ...draft, components: [] }, new ResourceCatalog([]));
+      packs.push({ definition, builtin: true, selectable: false, missingRequiredResources: [], missingOptionalResources: [], identityMismatches: [], packageError: "MODE_DISABLED_AT_STARTUP" });
+    }
     packs.sort((left, right) => left.definition.modePackId.localeCompare(right.definition.modePackId));
     return { inventory, packs };
   }
@@ -583,6 +662,7 @@ export class ModePackStore {
     snapshot: ResourceSnapshot;
     inventory: ModePackInventory;
   }> {
+    assertStartupModeSelection(this.getCustom(modePackId) ?? modePackId);
     // A packaged mode is self-contained. Scanning every ambient Pi package on
     // each switch is both slow and capable of contaminating its resource scope.
     const savedDefinition = await this.migrateLearningWorkflowDefinition(modePackId, cwd);
@@ -596,7 +676,7 @@ export class ModePackStore {
       ? await inspectModePackInventory(cwd, { packageContentHash: definition.packageContentHash, selection: selection ?? modePackDefinitionSelection(definition), useLatestSharedResources: true, ...(modePackId === "coding" ? { includeBundledCode: true } : {}) })
       : baseInventory!;
     const archive = definition.packageContentHash
-      ? readPortableModePackage(definition.packageContentHash) ?? (modePackId === "coding" ? bundledCodeModePackage() : null)
+      ? readPortableModePackageManifest(definition.packageContentHash) ?? (modePackId === "coding" ? bundledCodeModePackage() : null)
       : null;
     const sharedKeys = new Set((archive?.sharedResources ?? []).map((binding) => `${binding.kind === "extension" ? "plugin" : binding.kind}:${binding.kind === "prompt" && binding.id.startsWith("workflow:") ? binding.id.slice("workflow:".length) : binding.id}`));
     let effectiveDefinition = sharedKeys.size ? (() => {

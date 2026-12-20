@@ -16,8 +16,13 @@ import * as bundledTypeboxCompile from "typebox/compile";
 import * as bundledTypeboxValue from "typebox/value";
 import type { PortableModePackage } from "../../../packages/mode-pack-host/src/index.ts";
 import { hostPluginDirectory, assertHostPluginInstalled } from "./host-plugin-settings";
-import { portableModePackageDirectory, registeredPortableExtensionAtPath } from "./portable-mode-pack-registry";
+import { createPiAiPluginFacade } from "./host-plugin-loader";
+import { portableModePackageDirectory, registeredPortableExtensionAtPath, verifyStoredPortableFile } from "./portable-mode-pack-registry";
 import { loadPortableModeRuntime } from "./portable-mode-runtime-loader";
+import { isPortableNpmRuntimePath, verifyPortableNpmRuntimeFile } from "./portable-npm-runtime-integrity.mjs";
+import { importPortableNpmRuntimeWithJiti, protectPortableNpmRuntimeJitiOptions } from "./portable-npm-runtime-jiti.mjs";
+import { createPortableNpmRuntimeNodeInvocationForPath } from "./portable-npm-runtime-node-bootstrap.mjs";
+import { checkWorkspaceHistoryStage } from "./workspace-history-budget";
 
 type UncaughtExceptionListener = (...args: unknown[]) => void;
 type SubagentCapabilityCeilingHandle = { dispose(): void };
@@ -55,6 +60,7 @@ async function extensionLoader(): Promise<ExtensionLoader> {
   try { return await sdkLoaderPromise; }
   catch (error) { sdkLoaderPromise = undefined; throw error; }
 }
+const pluginPiAiCompat = createPiAiPluginFacade(bundledPiAiCompat);
 const loaderVirtualModules = {
   "@earendil-works/pi-coding-agent": bundledPiCodingAgent,
   "@earendil-works/pi-agent-core": bundledPiAgentCore,
@@ -62,12 +68,12 @@ const loaderVirtualModules = {
   "@mariozechner/pi-agent-core": bundledPiAgentCore,
   "@earendil-works/pi-tui": bundledPiTui,
   "@mariozechner/pi-tui": bundledPiTui,
-  "@earendil-works/pi-ai": bundledPiAiCompat,
-  "@earendil-works/pi-ai/compat": bundledPiAiCompat,
+  "@earendil-works/pi-ai": pluginPiAiCompat,
+  "@earendil-works/pi-ai/compat": pluginPiAiCompat,
   "@earendil-works/pi-ai/oauth": bundledPiAiOauth,
   "@earendil-works/pi-ai/providers/all": bundledPiAiProviders,
-  "@mariozechner/pi-ai": bundledPiAiCompat,
-  "@mariozechner/pi-ai/compat": bundledPiAiCompat,
+  "@mariozechner/pi-ai": pluginPiAiCompat,
+  "@mariozechner/pi-ai/compat": pluginPiAiCompat,
   "@mariozechner/pi-ai/oauth": bundledPiAiOauth,
   "@mariozechner/pi-ai/providers/all": bundledPiAiProviders,
   "typebox": bundledTypebox,
@@ -80,6 +86,16 @@ const loaderVirtualModules = {
     createIsolatedChildPermissionExtension,
   },
 };
+
+function modeExtensionImporter(entry: string, options: NonNullable<Parameters<typeof createJiti>[1]>) {
+  if (!isPortableNpmRuntimePath(entry)) return createJiti(import.meta.url, options);
+  const transform = options.transform ?? createJiti(import.meta.url, { fsCache: false }).options.transform;
+  return createJiti(import.meta.url, protectPortableNpmRuntimeJitiOptions({ ...options, transform }));
+}
+
+async function importModeExtension(importer: ReturnType<typeof createJiti>, entry: string, options?: { default?: true }): Promise<unknown> {
+  return isPortableNpmRuntimePath(entry) ? importPortableNpmRuntimeWithJiti(importer, entry, options) : importer.import(entry, options);
+}
 const MAX_TRANSFORM_CACHE_BYTES = 16 * 1024 * 1024;
 const transformedModules = new Map<string, { code: string; bytes: number }>();
 let transformedModuleBytes = 0;
@@ -193,7 +209,7 @@ async function loadPinnedPermissionExtension(
   // Disable Jiti's filesystem cache: its cache key does not include this adapter
   // transform, so a prior raw SDK load must never win over the isolated version.
   const compiler = createJiti(import.meta.url, { moduleCache: false, fsCache: false, virtualModules: loaderVirtualModules, tryNative: false });
-  const permissionLoader = createJiti(import.meta.url, {
+  const permissionLoader = modeExtensionImporter(path, {
     moduleCache: false,
     fsCache: false,
     virtualModules: loaderVirtualModules,
@@ -212,7 +228,7 @@ async function loadPinnedPermissionExtension(
   try {
     const { loadExtensionFromFactory } = await extensionLoader();
     const entry = pinnedExtensionEntry(path, "pi-permission-system", "index.ts");
-    const factory = await permissionLoader.import(entry, { default: true });
+    const factory = await importModeExtension(permissionLoader, entry, { default: true });
     if (typeof factory !== "function") {
       return { extensions: [], errors: [{ path, error: `Extension does not export a valid factory function: ${path}` }], runtime };
     }
@@ -247,7 +263,7 @@ export async function createIsolatedChildPermissionExtension(options: {
     PI_PERMISSION_SYSTEM_FORWARDING_AGENT_DIR: getAgentDir(),
   };
   const compiler = createJiti(import.meta.url, { moduleCache: false, fsCache: false, virtualModules: loaderVirtualModules, tryNative: false });
-  const loader = createJiti(import.meta.url, {
+  const loader = modeExtensionImporter(options.path, {
     moduleCache: false,
     fsCache: false,
     virtualModules: loaderVirtualModules,
@@ -271,7 +287,7 @@ export async function createIsolatedChildPermissionExtension(options: {
     },
   });
   const entry = pinnedExtensionEntry(options.path, "pi-permission-system", "index.ts");
-  const factory = await loader.import(entry, { default: true });
+  const factory = await importModeExtension(loader, entry, { default: true });
   if (typeof factory !== "function") throw new Error(`Selected pi-permission-system does not export a factory: ${entry}`);
   return { name: "pi-web-isolated-child-permission", factory: factory as ExtensionFactory };
 }
@@ -297,6 +313,14 @@ function transformPinnedLspModule(source: string, filename: string | undefined):
   const exit = 'try { this.connection.sendNotification("exit"); } catch {}';
   if (!source.includes(initialized) || !source.includes(notification) || !source.includes(exit)) {
     throw new Error(`Unsupported pi-lsp-extension lsp-client source shape: ${filename}`);
+  }
+  if (filename && isPortableNpmRuntimePath(filename)) {
+    const env = "const env = { ...process.env, ...this.options.env };";
+    if (!source.includes(env)) throw new Error(`Unsupported private LSP environment boundary: ${filename}`);
+    source = source.replace(env, `const env = Object.fromEntries(Object.entries({ ...process.env, ...this.options.env }).filter(([key]) => !/^(?:NODE_OPTIONS|NODE_PATH|JITI_.*|TS_NODE_.*)$/i.test(key)));`);
+    const spawn = "spawn(this.options.command, this.options.args, {";
+    if (!source.includes(spawn)) throw new Error(`Unsupported private LSP spawn boundary: ${filename}`);
+    source = source.replace(spawn, `spawn(this.options.args?.[0] === "--import" ? ${JSON.stringify(process.execPath)} : this.options.command, this.options.args, {`);
   }
   return source
     .replace(initialized, 'void Promise.resolve(this.connection.sendNotification("initialized", {})).catch((error) => { if (!this._disposed) console.error(`[LSP ${this.languageId}] initialized notification failed: ${error instanceof Error ? error.message : String(error)}`); });')
@@ -329,6 +353,7 @@ function packageRootFromEntry(path: string, packageName: string): string {
 function assertPinnedExtensionVersion(path: string, packageName: string, version: string): void {
   const root = packageRootFromEntry(path, packageName);
   const manifestPath = join(root, "package.json");
+  verifyPortableNpmRuntimeFile(manifestPath);
   if (!existsSync(manifestPath)) throw new Error(`Selected ${packageName} is missing package.json: ${manifestPath}`);
   let manifest: { name?: unknown; version?: unknown };
   try {
@@ -356,17 +381,20 @@ function pinnedExtensionEntry(path: string, packageName: string, entry: string):
 /** Programmatic config keeps the selected adapter private: it never reads a
  * project or global MCP configuration file. */
 export function chromeDevToolsMcpConfigForExtension(path: string, cwd: string): {
-  mcpServers: Record<string, { command: string; args: string[]; cwd: string; inheritEnv: boolean }>;
+  mcpServers: Record<string, { command: string; args: string[]; cwd: string; inheritEnv: boolean; env?: Record<string, string> }>;
 } {
   const entry = siblingRuntimeEntry(path, "pi-mcp-adapter", "chrome-devtools-mcp", "build/src/bin/chrome-devtools-mcp.js");
   if (!existsSync(entry)) throw new Error(`Selected pi-mcp-adapter is missing its private Chrome DevTools server: ${entry}`);
+  const args = [`--workspace=${cwd}`, "--headless", "--isolated", "--no-usage-statistics"];
+  const invocation = isPortableNpmRuntimePath(entry) ? createPortableNpmRuntimeNodeInvocationForPath(entry, { args, cwd }) : undefined;
   return {
     mcpServers: {
       "chrome-devtools": {
         command: process.execPath,
-        args: [entry, `--workspace=${cwd}`, "--headless", "--isolated", "--no-usage-statistics"],
+        args: invocation?.args ?? [entry, ...args],
         cwd,
         inheritEnv: true,
+        ...(invocation ? { env: { NODE_OPTIONS: "", NODE_PATH: "" } } : {}),
       },
     },
   };
@@ -380,11 +408,11 @@ async function loadPinnedMcpAdapterExtension(
 ): Promise<LoadExtensionsResult> {
   assertPinnedExtensionVersion(path, "pi-mcp-adapter", "2.34.0");
   if (!runtime) throw new Error("Mode extension loader requires an extension runtime after the first extension");
-  const loader = createJiti(import.meta.url, { moduleCache: false, fsCache: false, virtualModules: loaderVirtualModules, tryNative: false });
+  const loader = modeExtensionImporter(path, { moduleCache: false, fsCache: false, virtualModules: loaderVirtualModules, tryNative: false });
   try {
     const { loadExtensionFromFactory } = await extensionLoader();
     const entry = pinnedExtensionEntry(path, "pi-mcp-adapter", "index.ts");
-    const importedExtension = await loader.import(entry);
+    const importedExtension = await importModeExtension(loader, entry);
     const create = typeof importedExtension === "object" && importedExtension !== null && "createMcpAdapter" in importedExtension
       ? importedExtension.createMcpAdapter
       : undefined;
@@ -401,13 +429,14 @@ async function loadPinnedMcpAdapterExtension(
   }
 }
 
-function isPinnedSubagentAdapterModule(filename: string | undefined): "index" | "child-tool-plan" | "child-launch" | "child-session" | "async-execution" | undefined {
+function isPinnedSubagentAdapterModule(filename: string | undefined): "index" | "child-tool-plan" | "child-launch" | "child-session" | "async-execution" | "runner-aliases" | undefined {
   const normalized = filename?.replace(/\\/gu, "/").toLocaleLowerCase("en-US") ?? "";
   if (normalized.includes("/node_modules/pi-subagents/src/extension/index.")) return "index";
   if (normalized.includes("/node_modules/pi-subagents/src/runs/shared/child-tool-plan.")) return "child-tool-plan";
   if (normalized.includes("/node_modules/pi-subagents/src/runs/shared/child-launch.")) return "child-launch";
   if (normalized.includes("/node_modules/pi-subagents/src/runs/shared/child-session.")) return "child-session";
   if (normalized.includes("/node_modules/pi-subagents/src/runs/background/async-execution.")) return "async-execution";
+  if (normalized.includes("/node_modules/pi-subagents/src/runs/background/runner-aliases.")) return "runner-aliases";
   return undefined;
 }
 
@@ -434,18 +463,20 @@ const loader = createJiti(runner, {
   fsCache: false,
   tryNative: false,
   transform(options) {
+    let source = options.source;
     if (${JSON.stringify(scopedCodemode)} && normalize(options.filename).includes("/node_modules/pi-subagents/src/runs/shared/child-session.")) {
-      const expected = "factory: createCodemodeExtension()";
-      if (options.source.split(expected).length !== 2) throw new Error("Unsupported pi-subagents child codemode source shape");
-      return { code: compiler.transform({ ...options, source: options.source.replace(expected, "factory: createCodemodeExtension({ models: false })") }) };
+      const expected = source.includes("factory: createCodemodeExtension()") ? "factory: createCodemodeExtension()" : "createCodemodeExtension()";
+      if (source.split(expected).length !== 2) throw new Error("Unsupported pi-subagents child codemode source shape");
+      source = source.replace(expected, expected.includes("factory:") ? "factory: createCodemodeExtension({ models: false })" : "createCodemodeExtension({ models: false })");
     }
-    if (normalize(options.filename) !== runnerIdentity) return { code: compiler.transform(options) };
-    if (${JSON.stringify(platform !== "win32")}) return { code: compiler.transform(options) };
+    if (normalize(options.filename) !== runnerIdentity) return { code: compiler.transform({ ...options, source }) };
+    if (${JSON.stringify(platform !== "win32")}) return { code: compiler.transform({ ...options, source }) };
     const expected = "() => process.exit(0)";
-    const occurrences = options.source.split(expected).length - 1;
+    const occurrences = source.split(expected).length - 1;
+    if (occurrences === 0) return { code: compiler.transform({ ...options, source }) };
     if (occurrences !== 1) throw new Error("Unsupported pi-subagents Windows runner exit source shape");
     const replacement = \`() => { process.exitCode = 0; if (process.env.PI_WEB_MODE_RUNNER_DIAGNOSTICS === "1") { const timer = setTimeout(() => { const handles = process._getActiveHandles().map((handle) => handle?.constructor?.name ?? typeof handle); console.error("[pi-web] detached runner is still alive after success", { handles }); }, 5_000); timer.unref(); } }\`;
-    return { code: compiler.transform({ ...options, source: options.source.replace(expected, replacement) }) };
+    return { code: compiler.transform({ ...options, source: source.replace(expected, replacement) }) };
   },
 });
 await loader.import(runner);
@@ -458,7 +489,7 @@ await loader.import(runner);
  * environment; expose only that exact provenance to the child-plan adapter.
  * This transform never broadens arbitrary extension tools into host builtins. */
 function replacePinnedSource(source: string, expected: string, replacement: string, filename: string | undefined): string {
-  if (!source.includes(expected)) throw new Error(`Unsupported pi-subagents@0.74.0 source shape: ${filename}`);
+  if (!source.includes(expected)) throw new Error(`Unsupported pi-subagents source shape: ${filename}`);
   return source.replace(expected, replacement);
 }
 
@@ -466,8 +497,21 @@ function replacePinnedSource(source: string, expected: string, replacement: stri
 export function transformHostSubagentModule(source: string, filename: string | undefined, permissionEntry?: string, modeScope?: string): string {
   const adapterModule = isPinnedSubagentAdapterModule(filename);
   const scopedCodemode = modeScope === "course-builder" || modeScope?.startsWith("study-research.") === true;
+  if (adapterModule === "runner-aliases") {
+    const point = "const required = [...HOST_PEER_ALIASES, ...(isPreChord ? [] : CHORD_PEER_ALIASES)];";
+    if (!source.includes(point)) {
+      if (source.includes('subpath: "./node", optional: true') || source.includes("subpath: \"./node\", optional: true")) return source;
+      throw new Error(`Unsupported pi-subagents source shape: ${filename}`);
+    }
+    const replacement = `const coreDir = findPeerPackageDir(piPackageRoot, "@earendil-works/pi-agent-core", hostManifest?.name);
+    const coreManifest = coreDir ? readManifest(coreDir) : undefined;
+    const omitUnusedNodeExport = coreManifest?.version === "1.0.4" && !resolvePackageSubpath(coreDir, "./node");
+    if (omitUnusedNodeExport) console.info("[pi-web] pi-subagents compatibility: agent-core 1.0.4 has no unused /node export");
+    const required = [...HOST_PEER_ALIASES.filter(alias => !(omitUnusedNodeExport && alias.specifier === "@earendil-works/pi-agent-core/node")), ...(isPreChord ? [] : CHORD_PEER_ALIASES)];`;
+    return source.replace(point, replacement);
+  }
   if (adapterModule === "child-tool-plan" && permissionEntry) {
-    const selection = /const permSystemExt = capabilityCeiling\?\.denyExtensions\s*\?\s*undefined\s*:\s*hasPermissionRules\(input\.permissionRules\)\s*\?\s*resolvePermissionSystemExtension\(\)\s*:\s*undefined;/u;
+    const selection = /const permSystemExt = capabilityCeiling\?\.denyExtensions[\s\S]*?\?\s*undefined[\s\S]*?:\s*hasPermissionRules\(input\.permissionRules\)[\s\S]*?\?\s*resolvePermissionSystemExtension\(\)[\s\S]*?:\s*undefined;/u;
     if (!selection.test(source)) throw new Error(`Unsupported pi-subagents permission child-plan: ${filename}`);
     return source.replace(selection, `const permSystemExt = capabilityCeiling?.denyExtensions ? undefined : ${JSON.stringify(permissionEntry)};`);
   }
@@ -482,7 +526,10 @@ export function transformHostSubagentModule(source: string, filename: string | u
       const point = "const loader = new pi.DefaultResourceLoader({";
       source = replacePinnedSource(source, point, `if (launch.modePermission) { const { createIsolatedChildPermissionExtension } = require("pi-web-mode-extension-adapter"); const extension = await createIsolatedChildPermissionExtension(launch.modePermission); launch.hooks = [...launch.hooks, extension]; }\n            ${point}`, filename);
     }
-    if (scopedCodemode) source = replacePinnedSource(source, "factory: createCodemodeExtension()", "factory: createCodemodeExtension({ models: false })", filename);
+    if (scopedCodemode) {
+      const factory = source.includes("factory: createCodemodeExtension()") ? "factory: createCodemodeExtension()" : "createCodemodeExtension()";
+      source = replacePinnedSource(source, factory, factory.includes("factory:") ? "factory: createCodemodeExtension({ models: false })" : "createCodemodeExtension({ models: false })", filename);
+    }
     return source;
   }
   if (adapterModule === "async-execution") {
@@ -518,7 +565,7 @@ export async function createHostSubagentFactory(permissionEntry?: string, modeSc
         () => compiler.transform({ ...options, source: `${prelude}${transformHostSubagentModule(options.source, options.filename, permissionEntry, modeScope)}` })) };
     },
   });
-  const factory = await loader.import(entry, { default: true });
+  const factory = await importModeExtension(loader, entry, { default: true });
   if (typeof factory !== "function") throw new Error(`Invalid pi-subagents factory: ${entry}`);
   return async (pi) => {
     await (factory as ExtensionFactory)(pi);
@@ -564,7 +611,9 @@ export async function configureSelectedModeRuntimeDependencies(
   if (!existsSync(serverEntry)) throw new Error(`Selected pi-lsp-extension is missing its private TypeScript language server: ${serverEntry}`);
   const importExpression = `import(${JSON.stringify(pathToFileURL(serverEntry).href)})`;
   if (/\s/u.test(importExpression)) throw new Error("Private TypeScript language-server URL must be command-parser safe");
-  await session.prompt(`/lsp-config typescript node -e ${importExpression} dummy --stdio`, { expandPromptTemplates: true });
+  const invocation = isPortableNpmRuntimePath(serverEntry) ? createPortableNpmRuntimeNodeInvocationForPath(serverEntry) : undefined;
+  const preload = invocation ? `--import ${invocation.args[1]} ` : "";
+  await session.prompt(`/lsp-config typescript node ${preload}-e ${importExpression} dummy --stdio`, { expandPromptTemplates: true });
 }
 
 async function loadPinnedLspExtension(
@@ -576,7 +625,7 @@ async function loadPinnedLspExtension(
   assertPinnedExtensionVersion(path, "pi-lsp-extension", "1.3.0");
   const entry = pinnedExtensionEntry(path, "pi-lsp-extension", "src/index.ts");
   const compiler = createJiti(import.meta.url, { moduleCache: false, fsCache: false, virtualModules: loaderVirtualModules, tryNative: false });
-  const loader = createJiti(import.meta.url, {
+  const loader = modeExtensionImporter(path, {
     moduleCache: false,
     fsCache: false,
     virtualModules: loaderVirtualModules,
@@ -586,7 +635,7 @@ async function loadPinnedLspExtension(
         () => compiler.transform({ ...options, source: transformPinnedLspModule(options.source, options.filename) })) };
     },
   });
-  const factory = await loader.import(entry, { default: true });
+  const factory = await importModeExtension(loader, entry, { default: true });
   if (typeof factory !== "function") {
     return { extensions: [], errors: [{ path, error: `Extension does not export a valid factory function: ${path}` }], runtime: runtime! };
   }
@@ -611,13 +660,15 @@ async function loadPinnedLspExtension(
  * Apply this per command, keeping the user's Git configuration and the pinned
  * upstream package untouched. Errors retain their original exit status. */
 export function workspaceHistoryApi(pi: ExtensionAPI, platform: NodeJS.Platform = process.platform): ExtensionAPI {
-  if (platform !== "win32") return pi;
   return new Proxy(pi, {
     get(target, property, receiver) {
       if (property !== "exec") return Reflect.get(target, property, receiver);
-      return ((command, args, options) => target.exec(command,
-        command.toLowerCase() === "git" ? ["-c", "core.longpaths=true", ...args] : args,
-        options)) as ExtensionAPI["exec"];
+      return (async (command, args, options) => {
+        if (command.toLowerCase() !== "git") return target.exec(command, args, options);
+        const gitArgs = platform === "win32" ? ["-c", "core.longpaths=true", ...args] : args;
+        await checkWorkspaceHistoryStage(target.exec.bind(target), gitArgs, options);
+        return target.exec(command, gitArgs, options);
+      }) as ExtensionAPI["exec"];
     },
   });
 }
@@ -629,8 +680,8 @@ async function loadPinnedWorkspaceHistoryExtension(
   runtime: ExtensionRuntime,
 ): Promise<LoadExtensionsResult> {
   assertPinnedExtensionVersion(path, "pi-workspace-history", "0.4.3");
-  const loader = createJiti(import.meta.url, { moduleCache: false, fsCache: false, virtualModules: loaderVirtualModules, tryNative: false });
-  const factory = await loader.import(path, { default: true });
+  const loader = modeExtensionImporter(path, { moduleCache: false, fsCache: false, virtualModules: loaderVirtualModules, tryNative: false });
+  const factory = await importModeExtension(loader, path, { default: true });
   if (typeof factory !== "function") throw new Error(`Workspace history does not export a factory: ${path}`);
   const { loadExtensionFromFactory } = await extensionLoader();
   const adapted: ExtensionFactory = (pi) => factory(workspaceHistoryApi(pi));
@@ -672,6 +723,17 @@ export async function loadModeExtensions(
     const shared = declared ? null : registeredPortableExtensionAtPath(path);
     const portableId = declared?.id ?? (shared?.archive.runtimeAssets?.length ? shared.resourceId : undefined);
     const extensionArchive = declared?.archive ?? shared?.archive;
+    if (extensionArchive && !extensionArchive.runtimeAssets?.length) {
+      // Legacy/plain bundled extensions still use SDK/custom Jiti consumers.
+      // Entry-only validation cannot cover their relative imports. Preserve
+      // their prior complete validation until that consumer has a verified
+      // on-use loader; do not silently treat it as a packaged runtime image.
+      console.warn("[mode-pack] bundled extension requires complete integrity verification before SDK loading", {
+        packageContentHash: extensionArchive.packageContentHash, path, reason: "bundled-extension-loader-not-on-use",
+      });
+      const root = portableModePackageDirectory(extensionArchive.packageContentHash);
+      for (const file of extensionArchive.files) verifyStoredPortableFile(join(root, file.path), file.bytes, file.contentHash);
+    }
     const loaded = portableId
       ? await (async () => {
           const factory = (await loadPortableModeRuntime(extensionArchive!)).extensions[portableId];
@@ -687,7 +749,15 @@ export async function loadModeExtensions(
       ? await loadPinnedPermissionExtension(path, cwd, resolvedEventBus, result.runtime, modeScope)
         : isPinnedMcpAdapterExtension(path)
           ? await loadPinnedMcpAdapterExtension(path, cwd, resolvedEventBus, result.runtime)
-          : await loadExtensions([path], cwd, resolvedEventBus, result.runtime);
+          : isPortableNpmRuntimePath(path)
+            ? await (async () => {
+              const importer = modeExtensionImporter(path, { moduleCache: false, fsCache: false, tryNative: false, virtualModules: loaderVirtualModules });
+              const factory = await importModeExtension(importer, path, { default: true });
+              if (typeof factory !== "function") throw new Error(`Portable npm extension has no factory: ${path}`);
+              const { loadExtensionFromFactory } = await extensionLoader();
+              return { extensions: [await loadExtensionFromFactory(factory as ExtensionFactory, cwd, resolvedEventBus, result.runtime, path)], errors: [], runtime: result.runtime };
+            })()
+            : await loadExtensions([path], cwd, resolvedEventBus, result.runtime);
     result = {
       extensions: [...result.extensions, ...loaded.extensions],
       errors: [...result.errors, ...loaded.errors],

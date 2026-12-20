@@ -1,3 +1,21 @@
+interface LocalFileClickEvent {
+  defaultPrevented: boolean;
+  button: number;
+  metaKey: boolean;
+  ctrlKey: boolean;
+  shiftKey: boolean;
+  altKey: boolean;
+}
+
+export function shouldOpenLocalFileInApp(event: LocalFileClickEvent): boolean {
+  // Browsers block file:// navigation from Pi Web's HTTP origin, so the
+  // platform primary modifier must use the same in-app preview as a plain click.
+  return !event.defaultPrevented
+    && event.button === 0
+    && !event.shiftKey
+    && !event.altKey;
+}
+
 function safeDecode(value: string): string {
   try {
     return decodeURIComponent(value);
@@ -13,8 +31,44 @@ function normalizeFilePathSlashes(filePath: string): string {
   return filePath;
 }
 
+/** Whether a path is written the way Windows writes one. */
+function isWindowsPath(filePath: string | undefined): boolean {
+  return !!filePath && (/^[a-zA-Z]:[\\/]/.test(filePath) || filePath.startsWith("\\\\"));
+}
+
+// Git Bash, MSYS2 and Cygwin spell a Windows drive as `/<letter>/…`, and WSL as
+// `/mnt/<letter>/…`; Cygwin's own prefix is `/cygdrive/<letter>/…`. A Windows
+// session's bash tool prints those forms verbatim, so a path quoted from a tool
+// call — a "Files changed" chip, a written-file card, a path in a reply — names
+// `D:/…` through it. Reading the leading segment as a real folder showed
+// `D:/d/work/…` on screen and made the file API answer 403.
+const SHELL_DRIVE_PATH = /^\/(?:mnt\/|cygdrive\/)?([a-zA-Z])(?:\/(.*))?$/;
+
+/**
+ * Rewrite a shell-style drive path (`/d/work`, `/mnt/d/work`, `/cygdrive/d/work`)
+ * to the slash form `D:/work`, matching what pi does to the paths its bash tool
+ * reports (`normalizeWindowsShellPath`).
+ *
+ * `windowsShellPath()` in `lib/http-dispatcher.ts` is the server-side twin: same
+ * rule, native backslashes, and it also refuses a path holding one. That module
+ * loads `node:fs`, so this client-side copy is not an import of it.
+ *
+ * Decided by the caller's own path form — a Windows base directory or a
+ * `<letter>:/` href — never by `process.platform`, because this module also runs
+ * in the browser. Below a POSIX cwd a single-letter folder at the root is a real
+ * folder and keeps meaning that, so call this only after the windows-style
+ * question is answered.
+ */
+export function normalizeShellDrivePath(filePath: string): string {
+  if (!filePath.startsWith("/") || filePath.startsWith("//")) return filePath;
+  const match = filePath.match(SHELL_DRIVE_PATH);
+  if (!match) return filePath;
+  const [, drive, rest] = match;
+  return `${drive!.toUpperCase()}:/${rest ?? ""}`;
+}
+
 function stripLineSuffix(filePath: string): string {
-  return filePath.replace(/:\d+(?::\d+)?$/, "");
+  return filePath.replace(/:\d+(?:(?::|-)\d+)?$/, "");
 }
 
 function normalizeLocalPath(filePath: string): string {
@@ -22,12 +76,13 @@ function normalizeLocalPath(filePath: string): string {
   const isWindowsDrive = /^[a-zA-Z]:\//.test(normalized);
   const isUnc = normalized.startsWith("//");
   const leadingSlash = normalized.startsWith("/") && !isWindowsDrive && !isUnc;
+  const rootParts = isWindowsDrive ? 1 : isUnc ? 2 : 0;
   const parts: string[] = [];
 
   for (const part of normalized.split("/")) {
     if (!part || part === ".") continue;
     if (part === "..") {
-      if (parts.length > 0 && parts[parts.length - 1] !== "..") {
+      if (parts.length > rootParts && parts[parts.length - 1] !== "..") {
         parts.pop();
       } else if (!leadingSlash && !isWindowsDrive && !isUnc) {
         parts.push(part);
@@ -38,7 +93,7 @@ function normalizeLocalPath(filePath: string): string {
   }
 
   const joined = parts.join("/");
-  if (isWindowsDrive) return joined;
+  if (isWindowsDrive) return parts.length === 1 ? `${joined}/` : joined;
   if (isUnc) return `//${joined}`;
   return leadingSlash ? `/${joined}` : joined;
 }
@@ -82,7 +137,7 @@ export function resolveLocalFileHref(
   if (!href || isAppNavigationHref(href)) return null;
 
   if (href.startsWith("/__pi_file__/")) {
-    const path = safeDecode(href.slice("/__pi_file__/".length));
+    const path = safeDecode(href.slice("/__pi_file__/".length).split(/[?#]/, 1)[0]);
     // This inert href is emitted before Markdown sanitization. It is a path,
     // never a protocol or an instruction to grant filesystem access.
     return /^(?:[a-zA-Z]:[\\/]|\/)/.test(path) ? normalizeLocalPath(path) : null;
@@ -105,13 +160,16 @@ export function resolveLocalFileHref(
   }
 
   if (lowerHref.startsWith("file:")) {
-    candidate = fileUrlToPath(normalizedHref);
+    // Decode only the parsed pathname so encoded delimiters stay in the filename.
+    candidate = fileUrlToPath(cleanHref);
     candidateKind = candidate ? "absolute" : null;
   } else if (/^[a-zA-Z]:\//.test(normalizedHref)) {
     candidate = normalizedHref;
     candidateKind = "absolute";
   } else if (normalizedHref.startsWith("/")) {
-    candidate = normalizedHref;
+    // A Windows session's shell prints a drive as `/d/…`; below a Windows base that
+    // is the drive, not a folder under the filesystem root.
+    candidate = isWindowsPath(baseDir) ? normalizeShellDrivePath(normalizedHref) : normalizedHref;
     candidateKind = "absolute";
   } else if (baseDir && looksLikeRelativeFileHref(normalizedHref)) {
     candidate = `${normalizeFilePathSlashes(baseDir).replace(/\/+$/, "")}/${normalizedHref}`;
@@ -130,23 +188,43 @@ export function isAppNavigationHref(href: string | undefined): boolean {
   return typeof href === "string" && /^\/(?:course-builder|projects|mode-packs)(?:[?#]|$)/.test(href);
 }
 
+const PDF_PAGE_FRAGMENT = /^page=(\d+)$/i;
+
+/**
+ * Read the PDF Open Parameters page selector (`#page=12`) from a markdown href.
+ *
+ * Only the `page` fragment is understood; every other fragment is ignored so
+ * that unknown anchors keep their previous behaviour. Returns null when the href
+ * has no usable page fragment.
+ */
+export function parsePdfPageFragment(href: string | undefined): number | null {
+  if (!href) return null;
+  const hashIndex = href.indexOf("#");
+  if (hashIndex === -1) return null;
+  const match = href.slice(hashIndex + 1).trim().match(PDF_PAGE_FRAGMENT);
+  if (!match) return null;
+  const page = Number.parseInt(match[1], 10);
+  return Number.isInteger(page) && page > 0 ? page : null;
+}
+
 /** Resolve a filesystem path without applying URL or source-location syntax. */
 export function resolveLocalFilePath(filePath: string | undefined, baseDir?: string): string | null {
   if (!filePath) return null;
 
-  const windowsStyle = /^[a-zA-Z]:[\\/]/.test(filePath) ||
-    filePath.startsWith("\\\\") ||
-    (baseDir !== undefined && (/^[a-zA-Z]:[\\/]/.test(baseDir) || baseDir.startsWith("\\\\")));
+  const windowsStyle = isWindowsPath(filePath) || isWindowsPath(baseDir);
   const normalizeSlashes = (value: string) => windowsStyle ? value.replace(/\\/g, "/") : value;
   const normalizedPath = normalizeSlashes(filePath);
   const normalizedBase = baseDir ? normalizeSlashes(baseDir).replace(/\/+$/, "") : undefined;
 
   const isDriveAbsolute = /^[a-zA-Z]:\//.test(normalizedPath);
   const isUncAbsolute = normalizedPath.startsWith("//");
+  // A Windows shell prints a drive as `/d/…`; that is absolute, not a folder beside
+  // the cwd's drive. Joining it produced `D:/d/work/…`, which the file API refused.
+  const shellDrivePath = windowsStyle ? normalizeShellDrivePath(normalizedPath) : normalizedPath;
   let candidate: string;
 
-  if (isDriveAbsolute || isUncAbsolute) {
-    candidate = normalizedPath;
+  if (isDriveAbsolute || isUncAbsolute || shellDrivePath !== normalizedPath) {
+    candidate = shellDrivePath;
   } else if (normalizedPath.startsWith("/")) {
     const windowsRoot = normalizedBase?.match(/^([a-zA-Z]:)(?:\/|$)/)?.[1]
       ?? normalizedBase?.match(/^(\/\/[^/]+\/[^/]+)(?:\/|$)/)?.[1];

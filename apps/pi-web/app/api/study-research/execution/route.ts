@@ -1,3 +1,4 @@
+import { startupRouteRefusal } from "@/lib/startup-route-admission";
 import { isApiRequestAllowed } from "@/lib/request-security";
 import { readStudyRequest, studyApiError, studyInteger, studyText } from "@/lib/study-api-request";
 import { cancelStudyExecution, reconnectStudyExecutions, runStudyCodeCell, studyExecutionState } from "@/lib/study-execution-service";
@@ -6,6 +7,8 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 export async function GET(request: Request) {
+  const startupRefusal = startupRouteRefusal("/api/study-research"); if (startupRefusal) return startupRefusal;
+
   if (!isApiRequestAllowed(request)) return Response.json({ error: "Untrusted request" }, { status: 403 });
   try {
     return Response.json(await studyExecutionState(studyText(new URL(request.url).searchParams.get("sessionId"), "sessionId")), { headers: { "cache-control": "no-store" } });
@@ -14,6 +17,8 @@ export async function GET(request: Request) {
 
 /** User actions only. Model tools receive their own scoped admission service, never this action map. */
 export async function POST(request: Request) {
+  const startupRefusal = startupRouteRefusal("/api/study-research"); if (startupRefusal) return startupRefusal;
+
   if (!isApiRequestAllowed(request)) return Response.json({ error: "Untrusted request" }, { status: 403 });
   try {
     const body = await readStudyRequest(request);

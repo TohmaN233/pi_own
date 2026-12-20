@@ -1,3 +1,4 @@
+import { startupRouteRefusal } from "@/lib/startup-route-admission";
 import type { VisualValidationSpecification } from "../../../../../../packages/study-research-host/src/visual-validation.ts";
 import { isStudyBrowserMutation } from "@/lib/study-user-action";
 import { isApiRequestAllowed } from "@/lib/request-security";
@@ -105,6 +106,8 @@ function resources(value: unknown) {
 }
 
 export async function GET(request: Request) {
+  const startupRefusal = startupRouteRefusal("/api/study-research"); if (startupRefusal) return startupRefusal;
+
 	if (!isApiRequestAllowed(request)) return Response.json({ error: "Untrusted request" }, { status: 403 });
 	try {
 		const query = new URL(request.url).searchParams;
@@ -119,6 +122,8 @@ export async function GET(request: Request) {
 
 /** This is a browser-only control surface. Renderer messages and Agent tools cannot write canonical results. */
 export async function POST(request: Request) {
+  const startupRefusal = startupRouteRefusal("/api/study-research"); if (startupRefusal) return startupRefusal;
+
 	if (!isStudyBrowserMutation(request)) return Response.json({ error: "An explicit same-origin browser action is required" }, { status: 403 });
 	try {
 		const body = await readStudyRequest(request);

@@ -138,9 +138,19 @@ export async function readAssignmentSource(sessionId: string, assignmentId: stri
 export async function readAssignmentAssetBytes(sessionId: string, assignmentId: string, relativePath: string): Promise<Uint8Array> {
 	const file = await ownedAsset(sessionId, assignmentId, relativePath);
 	if (extname(file.path).toLocaleLowerCase() !== ".pdf") throw new Error("Assignment preview is not a PDF");
-	const details = await stat(file.path);
+	return readOwnedAssignmentFile(file.path);
+}
+
+export async function readAssignmentDownload(sessionId: string, assignmentId: string, relativePath: string): Promise<Uint8Array> {
+	const file = await ownedAsset(sessionId, assignmentId, relativePath);
+	if (!VISIBLE.has(extname(file.path).toLocaleLowerCase())) throw new Error("Assignment asset is not downloadable");
+	return readOwnedAssignmentFile(file.path);
+}
+
+async function readOwnedAssignmentFile(path: string): Promise<Uint8Array> {
+	const details = await stat(path);
 	if (details.size > 64 * 1024 * 1024) throw new Error("Assignment asset exceeds the 64 MiB preview limit");
-	return new Uint8Array(await readFile(file.path));
+	return new Uint8Array(await readFile(path));
 }
 
 async function runXeLatex(sourcePath: string): Promise<{ succeeded: boolean; log: string; pdfPath: string | null }> {

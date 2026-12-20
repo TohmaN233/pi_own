@@ -1,12 +1,13 @@
+import { getStartupConfig, assertModeEnabledAtStartup } from "./startup-config";
 import { randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { contentHash } from "../../../packages/harness-core/src/index.ts";
 import { modeSystemPrompt, reviseModePackSettings } from "../../../packages/profile-resource-host/src/index.ts";
-import { getLearningHarness } from "./harness-server";
-import { activateGenericModePack, createPersistedGenericSession, getGenericModePackStatus, getRpcSession, resolveSavedModeSettings } from "./rpc-manager";
-import { listAllSessions, resolveSessionPath, invalidateSessionListCache } from "./session-reader";
+import { getLearningHarness, assertNoHarnessBindingForGeneric, hasHarnessRuntimeJournal } from "./harness-server";
+import { activateGenericModePack, createPersistedGenericSession, getGenericModePackStatus, getLiveModePackSnapshot, getPersistedModePackSnapshot, getRpcSession, resolveSavedModeSettings } from "./rpc-manager";
+import { listAllSessions, openSessionManager, readSessionInfo, resolveSessionPath, invalidateSessionListCache } from "./session-reader";
 import { ModePackStore } from "./mode-pack-store";
 import { buildModePackRuntimePlanFromInventory } from "./mode-pack-inventory";
 import { isCourseBuilderSnapshot } from "./course-builder-mode";
@@ -15,39 +16,42 @@ export function projectConversationHref(sessionId: string, course: boolean): str
   return course ? `/course-builder?sessionId=${encodeURIComponent(sessionId)}` : `/?session=${encodeURIComponent(sessionId)}`;
 }
 
-export async function projectWorkspaceList() {
+export async function projectWorkspaceList(sessionId?: string) {
   const harness = getLearningHarness();
-  const sessions = await listAllSessions();
   const saved = harness.projectWorkspaces.list();
-  const courses = harness.courseBuilder.listProjects();
+  const courseEnabled = getStartupConfig().capabilities.courseWorkspace;
+  const courses = courseEnabled ? harness.courseBuilder.listProjects() : [];
   const members = new Map(harness.projectWorkspaces.members().map((item) => [item.sessionId, item.projectId]));
-  const conversations = sessions.map((session) => {
-    const course = harness.courseBuilder.getProjectForSession(session.id);
+  const projectIdFor = (id: string) => (courseEnabled ? harness.courseBuilder.getProjectForSession(id)?.projectId : undefined) ?? members.get(id) ?? null;
+  const scope = sessionId ? projectIdFor(sessionId) : null;
+  if (sessionId && !scope) return { projects: [], conversations: [] };
+  const sessions = await listAllSessions();
+  const conversations = (scope ? sessions.filter((session) => projectIdFor(session.id) === scope) : sessions).map((session) => {
+    const course = courseEnabled ? harness.courseBuilder.getProjectForSession(session.id) : null;
     return { id: session.id, title: session.name || session.firstMessage || "未命名对话", modified: session.modified, messageCount: session.messageCount, cwd: session.cwd,
       projectId: course?.projectId ?? members.get(session.id) ?? null,
-      href: projectConversationHref(session.id, !!course), student: !!harness.findCurrentSession(session.id) };
+      // The project switcher only needs rows and links. Student classification is for the full directory's move controls.
+      href: projectConversationHref(session.id, !!course), student: scope ? undefined : hasHarnessRuntimeJournal(SessionManager.open(session.path)) };
   }).sort((a, b) => b.modified.localeCompare(a.modified));
-  const summaries = saved.filter((item) => !item.courseProjectId).map((item) => ({ ...item }));
+  const summaries = saved.filter((item) => !courseEnabled || !item.courseProjectId).map((item) => ({ ...item }));
   for (const course of courses) {
     const existing = saved.find((item) => item.id === course.projectId);
     summaries.push({ id: course.projectId, title: course.title, cwd: existing?.cwd ?? conversations.find((item) => item.projectId === course.projectId)?.cwd ?? process.cwd(),
       courseProjectId: course.projectId, defaults: existing?.defaults ?? null, revision: existing?.revision ?? 0 });
   }
-  return { projects: summaries.map(({ defaults, ...item }) => ({ ...item,
+  return { projects: summaries.filter((item) => !scope || item.id === scope).map(({ defaults, ...item }) => ({ ...item,
     defaults: defaults ? { mode: defaults.profileId, model: defaults.model, provider: defaults.provider, systemPrompt: modeSystemPrompt(defaults),
       skills: defaults.resources.filter((resource) => resource.kind === "skill" && resource.enabled).map((resource) => resource.id) } : null })), conversations };
 }
 
 async function sessionSource(sessionId: string) {
-  if (getLearningHarness().findCurrentSession(sessionId)) throw new Error("学生会话的活动边界不能作为通用项目默认设置。");
   const path = await resolveSessionPath(sessionId);
   if (!path) throw new Error("Session not found");
-  const status = await getGenericModePackStatus(sessionId);
-  const manager = SessionManager.open(path);
-  let snapshot = status.runtime.binding?.snapshot;
-  const context = manager.buildSessionContext();
   const live = getRpcSession(sessionId);
-  const model = live?.inner.model ? { provider: live.inner.model.provider, modelId: live.inner.model.id } : context.model;
+  const manager = live?.isAlive() ? live.inner.sessionManager : openSessionManager(path);
+  assertNoHarnessBindingForGeneric(manager);
+  let snapshot = getLiveModePackSnapshot(sessionId) ?? (await getPersistedModePackSnapshot(sessionId))?.snapshot;
+  const model = live?.inner.model ? { provider: live.inner.model.provider, modelId: live.inner.model.id } : manager.buildSessionContext().model;
   if (!snapshot) snapshot = (await new ModePackStore().resolve("general", manager.getCwd())).snapshot;
   const fresh = await resolveSavedModeSettings(snapshot, undefined, manager.getCwd());
   if (model) snapshot = reviseModePackSettings(fresh.snapshot, { provider: model.provider, model: model.modelId }, fresh.inventory.catalog);
@@ -59,10 +63,12 @@ async function ensureProject(projectId: string) {
   const harness = getLearningHarness();
   const existing = harness.projectWorkspaces.list().find((item) => item.id === projectId);
   if (existing) return existing;
+  assertModeEnabledAtStartup("course-builder");
   const course = harness.courseBuilder.listProjects().find((item) => item.projectId === projectId);
   if (!course) throw new Error("Project not found");
-  const state = await projectWorkspaceList();
-  const source = state.conversations.find((item) => item.projectId === projectId);
+  const sessions = await listAllSessions();
+  const source = sessions.filter((item) => harness.courseBuilder.getProjectForSession(item.id)?.projectId === projectId)
+    .sort((left, right) => right.modified.localeCompare(left.modified))[0];
   const settings = source ? await sessionSource(source.id) : null;
   // Existing courses become folders without moving or rewriting their transcripts.
   const cwd = settings?.cwd ?? process.cwd();
@@ -89,20 +95,22 @@ export async function createProjectConversation(input: { projectId: string; titl
   buildModePackRuntimePlanFromInventory({ snapshot: resolved.snapshot, inventory: resolved.inventory });
   const host = getLearningHarness().projectWorkspaces;
   const sessionId = host.createSession(project.id, input.requestId, contentHash(input), () => createPersistedGenericSession(project.cwd, input.title, resolved.snapshot));
-  if (!await resolveSessionPath(sessionId)) throw new Error("The previously created conversation was deleted; start a new creation request.");
+  const sessionPath = await resolveSessionPath(sessionId);
+  if (!sessionPath) throw new Error("The previously created conversation was deleted; start a new creation request.");
   if (project.courseProjectId) getLearningHarness().courseBuilder.bindSession(sessionId, project.courseProjectId);
   invalidateSessionListCache();
   console.info("[projects] created conversation", { projectId: project.id, sessionId, defaultRevision: project.revision });
-  return { sessionId, href: projectConversationHref(sessionId, !!project.courseProjectId && resolved.snapshot.profileId === "course-builder") };
+  return { sessionId, session: project.courseProjectId ? await readSessionInfo(sessionPath) : undefined,
+    href: projectConversationHref(sessionId, !!project.courseProjectId && resolved.snapshot.profileId === "course-builder") };
 }
 
 /** Start beside an existing conversation, preserving its workspace and mode without copying messages. */
 export async function createConversationFromSession(input: { sourceSessionId: string; requestId: string }) {
   const sourcePath = await resolveSessionPath(input.sourceSessionId);
   if (!sourcePath) throw new Error("Source conversation not found");
-  if (getLearningHarness().findCurrentSession(input.sourceSessionId)) throw new Error("学生会话不能作为新工作对话的来源。");
+  assertNoHarnessBindingForGeneric(SessionManager.open(sourcePath));
   const harness = getLearningHarness();
-  const course = harness.courseBuilder.getProjectForSession(input.sourceSessionId);
+  const course = getStartupConfig().capabilities.courseWorkspace ? harness.courseBuilder.getProjectForSession(input.sourceSessionId) : null;
   const membership = harness.projectWorkspaces.members().find((item) => item.sessionId === input.sourceSessionId);
   const projectId = course?.projectId ?? membership?.projectId;
   if (projectId) return createProjectConversation({ projectId, title: "新对话", requestId: input.requestId, sourceSessionId: input.sourceSessionId });
@@ -128,9 +136,11 @@ export async function saveProjectDefaults(projectId: string, sourceSessionId: st
 }
 
 export async function moveProjectConversation(sessionId: string, projectId: string | null): Promise<{ href?: string }> {
+  const path = await resolveSessionPath(sessionId);
+  if (!path) throw new Error("Session not found");
+  assertNoHarnessBindingForGeneric(SessionManager.open(path));
   const harness = getLearningHarness();
-  if (!await resolveSessionPath(sessionId)) throw new Error("Session not found");
-  if (harness.courseBuilder.getProjectForSession(sessionId) || harness.findCurrentSession(sessionId)) throw new Error("课程对话包含课程绑定，请保留在原课程中；可在外面新建独立对话。");
+  if (getStartupConfig().capabilities.courseWorkspace && harness.courseBuilder.getProjectForSession(sessionId)) throw new Error("课程对话包含课程绑定，请保留在原课程中；可在外面新建独立对话。");
   const project = projectId ? await ensureProject(projectId) : null;
   if (project?.courseProjectId) {
     const current = await getGenericModePackStatus(sessionId);

@@ -47,9 +47,13 @@ collect.sh
 
 # Local personal data, chat attachments, deployment snapshots and course outputs
 **/.pi/
+/figure/
 apps/pi-web/figure/
+apps/pi-web/.study-runtime-build-*/
 **/.skill-upgrade-live-*.json
 docs/LOCAL_UPGRADE_*.md
+docs/OHMYGAME_CLEANUP.zh-CN.md
+third_party/ohmygame-source/*.tar.gz
 *.pdf
 *.tex
 *.pptx
@@ -68,4 +72,4 @@ Rscript*
 apps/pi-web/.tmp-*/
 # Only the current pinned plugin archive belongs in a release.
 apps/pi-web/host-plugins/pi-caw-*.tgz
-!apps/pi-web/host-plugins/pi-caw-0.2.31.tgz
+!apps/pi-web/host-plugins/pi-caw-0.7.0-history-settlement.tgz

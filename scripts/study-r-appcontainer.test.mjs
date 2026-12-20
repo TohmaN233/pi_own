@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { mkdir, copyFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
 import test from "node:test";
+import { withValidationScratch } from "./validation-scratch.mjs";
 
 const checks = String.raw`
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { readFile, mkdir, rm, stat, writeFile } from "node:fs/promises";
+import { readFile, mkdir, stat, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import net from "node:net";
 import {
@@ -17,10 +20,9 @@ import {
   startIsolatedWindowsRun,
 } from "./packages/study-execution-host/src/windows-runner.ts";
 
-const root = resolve(".artifacts/study-research/r-appcontainer/test-runs");
+const root = resolve(process.env.PI_VALIDATION_R_APPCONTAINER);
 const source = join(root, "source");
 const rscriptExecutable = "C:\\Program Files\\R\\R-4.5.1\\bin\\Rscript.exe";
-await rm(root, { recursive: true, force: true });
 await mkdir(source, { recursive: true });
 await stat(rscriptExecutable);
 
@@ -226,13 +228,17 @@ try {
 }
 `;
 
-test("R 4.5.1 runs inside the AppContainer with an attested path adapter", { skip: process.platform !== "win32" }, () => {
+test("R 4.5.1 runs inside the AppContainer with an attested path adapter", { skip: process.platform !== "win32" }, () => withValidationScratch("study-r-appcontainer", async root => {
 	const output = execFileSync(process.execPath, ["--experimental-strip-types", "--input-type=module", "--eval", checks], {
 		cwd: new URL("..", import.meta.url),
+		env: { ...process.env, PI_VALIDATION_R_APPCONTAINER: root },
 		encoding: "utf8",
 		stdio: "pipe",
 		timeout: 240_000,
 	});
 	assert.match(output, /"statsStatus"/u);
+	const evidence = resolve(".artifacts/study-research/r-appcontainer/test-runs");
+	await mkdir(evidence, { recursive: true });
+	await copyFile(join(root, "latest-evidence.json"), join(evidence, "latest-evidence.json"));
 	process.stdout.write(output);
-});
+}));

@@ -1,25 +1,27 @@
-import { DefaultResourceLoader, getAgentDir, loadSkillsFromDir } from "@earendil-works/pi-coding-agent";
+import { getAgentDir, loadSkillsFromDir } from "@earendil-works/pi-coding-agent";
 import { localModeSkillsDirectory } from "../../../packages/profile-resource-host/src/index.ts";
 import type { SkillInfo, SkillsResponse } from "@/lib/api-types";
 import { annotateSkillsWithInstallInfo } from "@/lib/skill-lock";
-import { getProjectTrustStatus, projectTrustReloadOptions } from "@/lib/project-trust";
+import { getProjectTrustStatus } from "@/lib/project-trust";
+import { loadAmbientSkills } from "./ambient-skills";
 import { readLocalSkillLock } from "./local-skill-install";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { load as loadYaml } from "js-yaml";
 import { bundledCodeModePackage } from "./bundled-code-mode-package";
-import { portableModePackageDirectory, readLatestPortableModePackageManifests, verifyStoredPortableFile } from "./portable-mode-pack-registry";
+import { findPortableModeIntegrityFile, portableModePackageDirectory, readLatestPortableModePackageManifests, verifyStoredPortableFile } from "./portable-mode-pack-registry";
 import { ModePackStore } from "./mode-pack-store";
+import { isModeEnabledAtStartup } from "./startup-config";
 
 function packagedSkills(): { skills: SkillInfo[]; diagnostics: SkillsResponse["diagnostics"] } {
   const skills: SkillInfo[] = [];
   const diagnostics: SkillsResponse["diagnostics"] = [];
   const seen = new Set<string>();
-  const builtIn = bundledCodeModePackage();
   // A user-customized Coding installation replaces the shipped default catalog.
   // Deleted Skills must not reappear from the original distribution archive.
-  for (const resource of new ModePackStore().getCustom("coding") ? [] : builtIn.resources) {
+  const builtIn = isModeEnabledAtStartup("coding") && !new ModePackStore().getCustom("coding") ? bundledCodeModePackage() : null;
+  if (builtIn) for (const resource of builtIn.resources) {
     if (resource.kind !== "skill" || resource.source.type !== "bundled") continue;
     const sourcePath = resource.source.path;
     const entry = builtIn.files.find((file) => file.path === sourcePath);
@@ -44,24 +46,27 @@ function packagedSkills(): { skills: SkillInfo[]; diagnostics: SkillsResponse["d
     });
     seen.add(digest);
   }
-  const paths: Array<{ path: string; source: string }> = [];
+  const paths: Array<{ path: string; source: string; bytes: number; contentHash: string }> = [];
   for (const archive of readLatestPortableModePackageManifests()) {
+    if (!isModeEnabledAtStartup({ modePackId: archive.definition.modePackId, moduleId: archive.moduleId, packageContentHash: archive.packageContentHash })) continue;
     for (const resource of archive.resources) {
       if (resource.kind !== "skill" || resource.source.type !== "bundled") continue;
       const sourcePath = resource.source.path;
-      const entry = archive.files.find((file) => file.path === sourcePath);
+      const entry = findPortableModeIntegrityFile(archive, sourcePath);
       if (!entry) throw new Error(`Portable Skill is missing its manifest file: ${archive.packageContentHash}/${resource.id}`);
       const path = join(portableModePackageDirectory(archive.packageContentHash), entry.path);
       if (!existsSync(path)) throw new Error(`Installed portable Skill is missing: ${path}`);
       verifyStoredPortableFile(path, entry.bytes, entry.contentHash);
-      paths.push({ path, source: archive.moduleId ?? archive.definition.modePackId });
+      paths.push({ path, source: archive.moduleId ?? archive.definition.modePackId, bytes: entry.bytes, contentHash: entry.contentHash });
     }
   }
   for (const entry of paths) {
-    const content = readFileSync(entry.path);
-    const digest = createHash("sha256").update(content).digest("hex");
+    // The manifest hash was already verified above; use it for deduplication
+    // instead of reading and hashing the same Skill a second time.
+    const digest = entry.contentHash.slice("sha256:".length);
     if (seen.has(digest)) continue;
     const loaded = loadSkillsFromDir({ dir: dirname(entry.path), source: "portable-mode-package" });
+    verifyStoredPortableFile(entry.path, entry.bytes, entry.contentHash);
     diagnostics.push(...loaded.diagnostics);
     const selected = loaded.skills.find((skill) => resolve(skill.filePath) === resolve(entry.path));
     if (!selected) throw new Error(`Portable Skill did not parse: ${entry.path}`);
@@ -75,26 +80,16 @@ export async function loadSkillsWithInstallInfo(cwd: string): Promise<SkillsResp
   const agentDir = getAgentDir();
   // This endpoint lists Skills only. Loading unrelated extensions, templates,
   // themes and context files made the list wait for whole Pi resource startup.
-  const loader = new DefaultResourceLoader({
-    cwd,
-    agentDir,
-    noExtensions: true,
-    noPromptTemplates: true,
-    noThemes: true,
-    noContextFiles: true,
-  });
-  await loader.reload(projectTrustReloadOptions(cwd, agentDir));
-  const { skills, diagnostics } = loader.getSkills();
+  const ambient = await loadAmbientSkills(cwd);
   const directory = localModeSkillsDirectory();
   readLocalSkillLock(directory);
-  const local = loadSkillsFromDir({ dir: directory, source: "pi-own-local-skills" });
-  const combined = [...local.skills, ...skills.filter((skill) => !local.skills.some((item) => item.filePath === skill.filePath))];
+  const combined = ambient.skills;
   const packaged = packagedSkills();
   const existing = new Set(combined.map((skill) => resolve(skill.filePath)));
   return {
     skills: [...annotateSkillsWithInstallInfo(combined as SkillInfo[], { cwd, agentDir, localSkillsDirectory: directory }), ...packaged.skills.filter((skill) => !existing.has(resolve(skill.filePath)))],
     installDirectory: directory,
-    diagnostics: [...local.diagnostics, ...diagnostics, ...packaged.diagnostics],
+    diagnostics: [...ambient.diagnostics, ...packaged.diagnostics],
     projectResourcesLoaded: getProjectTrustStatus(cwd, agentDir).trusted,
   };
 }

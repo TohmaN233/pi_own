@@ -1,3 +1,4 @@
+import { startupRouteRefusal } from "@/lib/startup-route-admission";
 import { NextResponse } from "next/server";
 import { getLearningHarness, listCourseSummaries, listModePackComponents, selectedCourseVersion } from "@/lib/harness-server";
 import { harnessHttpStatus, logHarnessOperationalError } from "@/lib/harness-http";
@@ -6,6 +7,8 @@ import { getHarnessRuntimeVerification } from "@/lib/rpc-manager";
 export const dynamic = "force-dynamic";
 
 export async function GET(request: Request) {
+  const startupRefusal = startupRouteRefusal("/api/harness"); if (startupRefusal) return startupRefusal;
+
   try {
     const sessionId = new URL(request.url).searchParams.get("sessionId");
     const current = sessionId ? getLearningHarness().findCurrentSession(sessionId) : null;

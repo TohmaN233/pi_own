@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "repository": "https://github.com/WhiteTowerAI/ohmygame",
+  "revision": "f353687d74adb31044cbeaae5d7a16615be24253",
+  "archive": "f353687d74adb31044cbeaae5d7a16615be24253.tar.gz",
+  "sha256": "66619896e0fb3f31e3741b5bee04c43834cc8e277b158bce1519b82f719ae876",
+  "sourceManifestSha256": "0f211eaa225e8e0efa7bf2ea68e893bcb396dc574330facf36618b2585d7ef55",
+  "license": "Apache-2.0",
+  "licenseNote": "The upstream name and logo are not covered by the Apache-2.0 license."
+}

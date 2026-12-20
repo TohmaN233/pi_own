@@ -1,17 +1,21 @@
+import { assertModeEnabledAtStartup } from "./startup-config";
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, promises as fs, readFileSync, renameSync, rmSync, writeFileSync, type BigIntStats } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, promises as fs, readFileSync, renameSync, rmSync, writeFileSync, type BigIntStats } from "node:fs";
 import { basename, delimiter, dirname, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import lockfile from "proper-lockfile";
 import { contentHash, stableStringify } from "../../../packages/harness-core/src/index.ts";
 import type { ResourceKind } from "../../../packages/harness-contracts/src/index.ts";
-import { portableModePackageAssetHash, type PortableModePackage, type PortableModePackageResource } from "../../../packages/mode-pack-host/src/index.ts";
-import { portableModePackageDirectory } from "./portable-mode-pack-registry";
+import type { PortableModePackage, PortableModePackageResource } from "../../../packages/mode-pack-host/src/index.ts";
+import { findPortableModeIntegrityFile, isCurrentStoredPortableManifest, persistInstalledPortableModePackageIndex, portableModePackageDirectory, registerMaterializedBuiltinPackage, verifyStoredPortableFile } from "./portable-mode-pack-registry";
+import { isBundledCodeModePackage } from "./bundled-code-mode-package";
 import { unpackPortableOfflineRuntime } from "./portable-mode-offline-runtime";
+import { registerPortableNpmRuntimeIntegrity, validatePortableNpmRuntimeIndex } from "./portable-npm-runtime-integrity.mjs";
 
 const execFileAsync = promisify(execFile);
-const installationByRuntimeDirectory = new Map<string, Promise<string>>();
+type RuntimeVerification = "metadata" | "content" | "none";
+const installationByRuntimeDirectory = new Map<string, { promise: Promise<string>; fullVerification: RuntimeVerification }>();
 // Cross-process activation cannot use the in-memory transaction map. Wait
 // beyond the stale threshold for a real npm install or a dead owner lock;
 // proper-lockfile keeps this asynchronous while the owner remains alive.
@@ -87,13 +91,26 @@ export async function ensurePortableModePackageArchive(archive: PortableModePack
   writeFileSync(lockPath, "lock\n", { flag: "a" });
   const release = await lockfile.lock(lockPath, { realpath: false, stale: 60_000, retries: portableInstallLockRetries });
   try {
+    // Registered stored payloads were fully checked on import. Runtime and
+    // resource consumers verify the particular files they actually load.
+    // Embedded/candidate archives still take the materialization/repair path.
+    if (isCurrentStoredPortableManifest(archive)) return target;
     mkdirSync(target, { recursive: true });
     for (const file of archive.files) {
       const destination = join(target, file.path);
-      const valid = existsSync(destination) && (() => {
-        const bytes = readFileSync(destination);
-        return bytes.byteLength === file.bytes && portableModePackageAssetHash(bytes) === file.contentHash;
-      })();
+      let valid = false;
+      if (existsSync(destination)) {
+        try {
+          // A previous complete read may already have verified these bytes.
+          // Every file is still statted; changed identities are rehashed.
+          verifyStoredPortableFile(destination, file.bytes, file.contentHash);
+          valid = true;
+        } catch (error) {
+          if (!(error instanceof Error) || !error.message.startsWith("Portable Mode Package file is tampered")) throw error;
+          if (typeof file.base64 !== "string") throw new Error(`Portable Mode Package stored file is missing or tampered: ${file.path}`, { cause: error });
+          console.warn("[mode-pack] repairing a modified archive file from its packaged bytes", { path: file.path });
+        }
+      }
       if (valid) continue;
       if (typeof file.base64 !== "string") throw new Error(`Portable Mode Package stored file is missing or tampered: ${file.path}`);
       mkdirSync(dirname(destination), { recursive: true });
@@ -102,12 +119,18 @@ export async function ensurePortableModePackageArchive(archive: PortableModePack
       renameSync(temporary, destination);
     }
     const manifest = join(target, "manifest.json");
-    const content = `${stableStringify({ ...archive, files: archive.files.map(({ path, contentHash, bytes }) => ({ path, contentHash, bytes })) })}\n`;
-    if (!existsSync(manifest) || readFileSync(manifest, "utf8") !== content) {
-      const temporary = `${manifest}.${process.pid}.${Date.now()}.tmp`;
-      writeFileSync(temporary, content, { flag: "wx" });
-      renameSync(temporary, manifest);
+    if (!isCurrentStoredPortableManifest(archive)) {
+      const content = `${stableStringify({ ...archive, files: archive.files.map(({ path, contentHash, bytes }) => ({ path, contentHash, bytes })) })}\n`;
+      if (!existsSync(manifest) || readFileSync(manifest, "utf8") !== content) {
+        const temporary = `${manifest}.${process.pid}.${Date.now()}.tmp`;
+        writeFileSync(temporary, content, { flag: "wx" });
+        renameSync(temporary, manifest);
+      }
     }
+    if (archive.definition.modePackId === "coding" && isBundledCodeModePackage(archive.packageContentHash)) {
+      registerMaterializedBuiltinPackage(archive.packageContentHash);
+    }
+    persistInstalledPortableModePackageIndex(archive);
     return target;
   } finally {
     await release();
@@ -132,7 +155,7 @@ export function portablePackageRuntimeDirectory(archive: PortableModePackage, se
       if (!(error instanceof SyntaxError)) throw error;
       // The installer below diagnoses and repairs a truncated marker.
     }
-    if (marker?.version === 5 && Array.isArray(marker.dependencies) && stableStringify(marker.dependencies) !== stableStringify(dependencies)) {
+    if ((marker?.version === 5 || marker?.version === 6) && Array.isArray(marker.dependencies) && stableStringify(marker.dependencies) !== stableStringify(dependencies)) {
       throw new Error(`Portable runtime identity collision: ${shared}`);
     }
   }
@@ -165,12 +188,15 @@ interface InstalledTree {
   metadataHash: string;
 }
 
-const verifiedRuntimeTrees = new Map<string, { metadataHash: string; nodeModulesHash: string }>();
+type NpmIndexEntry = { path: string; kind: "file"; bytes: number; contentHash: string } | { path: string; kind: "directory" } | { path: string; kind: "symlink"; linkTarget: string };
+interface NpmRuntimeIndex { version: 1; nodeModulesHash: string; entries: NpmIndexEntry[] }
+interface NpmRuntimeMarker { version: 6; dependencies: ReturnType<typeof selectedDependencies>; nodeModulesHash: string; metadataHash: string; indexHash: string }
+const verifiedRuntimeIndexes = new Map<string, { stamp: string; indexHash: string; index: NpmRuntimeIndex }>();
 
 /** Drop process-local trust after a caller intentionally changes a private
  * runtime. Normal Mode Pack activation never writes these immutable trees. */
 export function invalidatePortableRuntimeVerification(target: string): void {
-  verifiedRuntimeTrees.delete(target);
+  verifiedRuntimeIndexes.delete(target);
 }
 
 async function scanInstalledTree(path: string): Promise<InstalledTree> {
@@ -243,35 +269,50 @@ async function scanInstalledTree(path: string): Promise<InstalledTree> {
   return { entries, metadataHash: `sha256:${metadata.digest("hex")}` };
 }
 
-async function completeTreeHash(tree: InstalledTree): Promise<string> {
+async function completeTreeHash(tree: InstalledTree): Promise<{ nodeModulesHash: string; entries: NpmIndexEntry[] }> {
   const leaves = new Array<string>(tree.entries.length);
+  const sizes = new Array<number>(tree.entries.length);
   const files = tree.entries.map((entry, index) => ({ entry, index })).filter(({ entry }) => entry.kind === "file");
   // Bounded parallel reads turn a 40k-file cold cache verification into I/O
   // work rather than 40k serial event-loop round trips, without unbounded RAM.
   for (let start = 0; start < files.length; start += 32) {
     await Promise.all(files.slice(start, start + 32).map(async ({ entry, index }) => {
-      leaves[index] = createHash("sha256").update(await fs.readFile(entry.path)).digest("hex");
+      const before = await fs.stat(entry.path, { bigint: true });
+      const bytes = await fs.readFile(entry.path);
+      const after = await fs.stat(entry.path, { bigint: true });
+      const stamp = (value: BigIntStats) => `${value.dev}:${value.ino}:${value.size}:${value.mtimeNs}:${value.ctimeNs}`;
+      if (stamp(before) !== stamp(after) || BigInt(bytes.length) !== after.size) throw new Error(`Portable npm input changed during verification: ${entry.path}`);
+      leaves[index] = createHash("sha256").update(bytes).digest("hex");
+      sizes[index] = bytes.length;
     }));
     await new Promise<void>((resolve) => setImmediate(resolve));
   }
   const digest = createHash("sha256");
+  const entries: NpmIndexEntry[] = [];
   for (let index = 0; index < tree.entries.length; index += 1) {
     const entry = tree.entries[index]!;
     digest.update(`${entry.kind}:${entry.label}\0`);
     if (entry.kind === "file") digest.update(leaves[index]!);
     if (entry.kind === "symlink") digest.update(entry.linkTarget ?? "");
+    const path = entry.label === "." ? "node_modules" : `node_modules/${entry.label.slice(2)}`;
+    entries.push(entry.kind === "file" ? { path, kind: "file", bytes: sizes[index]!, contentHash: `sha256:${leaves[index]!}` }
+      : entry.kind === "symlink" ? { path, kind: "symlink", linkTarget: entry.linkTarget! } : { path, kind: "directory" });
   }
-  return `sha256:${digest.digest("hex")}`;
+  return { nodeModulesHash: `sha256:${digest.digest("hex")}`, entries };
 }
 
-async function runtimeMarker(dependencies: ReturnType<typeof selectedDependencies>, target: string, knownTree?: InstalledTree): Promise<{ version: 5; dependencies: typeof dependencies; metadataHash: string; nodeModulesHash: string }> {
+async function runtimeMarker(dependencies: ReturnType<typeof selectedDependencies>, target: string, knownTree?: InstalledTree): Promise<{ marker: NpmRuntimeMarker; index: NpmRuntimeIndex }> {
   const nodeModules = join(target, "node_modules");
   if (!existsSync(nodeModules)) throw new Error(`Portable package is missing node_modules: ${target}`);
   // Entry-point hashes only prove those entries. This covers every selected
   // package and its complete resolved dependency tree, detecting tampering in
   // imported implementation files before an existing cache is reused.
   const tree = knownTree ?? await scanInstalledTree(nodeModules);
-  const nodeModulesHash = await completeTreeHash(tree);
+  const { nodeModulesHash, entries } = await completeTreeHash(tree);
+  for (const path of ["package.json", "package-lock.json"]) {
+    const bytes = await fs.readFile(join(target, path));
+    entries.push({ path, kind: "file", bytes: bytes.length, contentHash: `sha256:${createHash("sha256").update(bytes).digest("hex")}` });
+  }
   for (const pin of dependencies) {
     const packageJson = join(target, "node_modules", pin.package, "package.json");
     if (!existsSync(packageJson)) throw new Error(`Portable package is missing package.json: ${pin.package}`);
@@ -280,69 +321,99 @@ async function runtimeMarker(dependencies: ReturnType<typeof selectedDependencie
       if (!existsSync(path)) throw new Error(`Portable package entrypoint is missing: ${pin.package}/${entry}`);
     }
   }
-  return { version: 5, dependencies, metadataHash: tree.metadataHash, nodeModulesHash };
+  const index: NpmRuntimeIndex = { version: 1, nodeModulesHash, entries };
+  validatePortableNpmRuntimeIndex(index);
+  return { marker: { version: 6, dependencies, nodeModulesHash, metadataHash: tree.metadataHash, indexHash: contentHash(index) }, index };
 }
 
-async function markerIsCurrent(target: string, dependencies: ReturnType<typeof selectedDependencies>, expectedNodeModulesHash?: string): Promise<boolean> {
+function receiptPath(target: string): string {
+  return join(dirname(dirname(target)), "runtime-integrity", `${basename(target)}.json`);
+}
+
+function writeAtomicJson(path: string, value: unknown): void {
+  mkdirSync(dirname(path), { recursive: true });
+  const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`;
+  writeFileSync(temporary, `${stableStringify(value)}\n`, { flag: "wx" });
+  renameSync(temporary, path);
+}
+
+function publishRuntimeIndex(target: string, marker: NpmRuntimeMarker, index: NpmRuntimeIndex): void {
+  writeAtomicJson(join(target, ".portable-integrity-index.json"), index);
+  writeAtomicJson(join(target, ".portable-install.json"), marker);
+  // Host-owned installation receipt, deliberately outside the mutable cache.
+  // As with registered package definitions, this is trusted Host state; a
+  // package/cache-supplied marker cannot mint or replace this authority.
+  writeAtomicJson(receiptPath(target), { version: 1, platform: process.platform, arch: process.arch,
+    dependencies: marker.dependencies, nodeModulesHash: marker.nodeModulesHash, metadataHash: marker.metadataHash, indexHash: marker.indexHash });
+  verifiedRuntimeIndexes.delete(target);
+}
+
+function activateRuntimeIndex(target: string, packageContentHash: string, marker: NpmRuntimeMarker, installHooks: boolean): void {
+  const path = join(target, ".portable-integrity-index.json"), stat = lstatSync(path, { bigint: true });
+  if (!stat.isFile() || stat.isSymbolicLink()) throw new Error("Portable npm integrity index is not a regular file");
+  const stamp = `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+  let cached = verifiedRuntimeIndexes.get(target);
+  if (!cached || cached.stamp !== stamp || cached.indexHash !== marker.indexHash) {
+    const index = validatePortableNpmRuntimeIndex(JSON.parse(readFileSync(path, "utf8"))) as NpmRuntimeIndex;
+    if (contentHash(index) !== marker.indexHash || index.nodeModulesHash !== marker.nodeModulesHash) throw new Error("Portable npm integrity index differs from its Host receipt");
+    const after = lstatSync(path, { bigint: true });
+    if (`${after.dev}:${after.ino}:${after.size}:${after.mtimeNs}:${after.ctimeNs}` !== stamp) throw new Error("Portable npm integrity index changed while loading");
+    cached = { stamp, indexHash: marker.indexHash, index };
+    verifiedRuntimeIndexes.set(target, cached);
+  }
+  if (installHooks) registerPortableNpmRuntimeIntegrity({ runtimeDirectory: target, packageContentHash, indexHash: marker.indexHash, index: cached.index });
+}
+
+async function markerIsCurrent(target: string, dependencies: ReturnType<typeof selectedDependencies>, packageContentHash: string, expectedNodeModulesHash: string | undefined, fullVerification: RuntimeVerification): Promise<boolean> {
   const marker = join(target, ".portable-install.json");
   if (!existsSync(marker)) {
     console.info("[mode-pack] runtime cache marker missing", { runtime: basename(target), dependencyCount: dependencies.length });
     return false;
   }
   try {
-    const current = JSON.parse(readFileSync(marker, "utf8")) as { version?: unknown; dependencies?: unknown; metadataHash?: unknown; nodeModulesHash?: unknown };
-    const trusted = verifiedRuntimeTrees.get(target);
+    const current = JSON.parse(readFileSync(marker, "utf8")) as NpmRuntimeMarker;
     const dependenciesMatch = stableStringify(current.dependencies) === stableStringify(dependencies);
-    if (current.version === 5
-      && dependenciesMatch
-      && trusted !== undefined
-      && trusted.metadataHash === current.metadataHash
-      && trusted.nodeModulesHash === current.nodeModulesHash
-      && (!expectedNodeModulesHash || current.nodeModulesHash === expectedNodeModulesHash)) {
-      console.info("[mode-pack] runtime integrity trust reused", { runtime: basename(target), dependencyCount: dependencies.length });
-      return true;
-    }
-    console.info("[mode-pack] runtime metadata verification started", { runtime: basename(target), dependencyCount: dependencies.length });
-    const tree = await scanInstalledTree(join(target, "node_modules"));
-    // The marker was written only after a full content hash at installation.
-    // On a later process start, unchanged size/mtime/ctime and tree topology
-    // let us reuse that result without reading every package byte again.
-    // Any metadata drift triggers the full content comparison below.
-    if (current.version === 5 && dependenciesMatch
-      && typeof current.nodeModulesHash === "string"
-      && /^sha256:[a-f0-9]{64}$/u.test(current.nodeModulesHash)
-      && current.metadataHash === tree.metadataHash
-      && (!expectedNodeModulesHash || current.nodeModulesHash === expectedNodeModulesHash)) {
-      verifiedRuntimeTrees.set(target, { metadataHash: tree.metadataHash, nodeModulesHash: current.nodeModulesHash });
-      console.info("[mode-pack] runtime metadata verified; content hash reused", { runtime: basename(target), dependencyCount: dependencies.length, files: tree.entries.length });
-      return true;
-    }
-    console.info("[mode-pack] runtime full integrity verification started", { runtime: basename(target), dependencyCount: dependencies.length, reason: "metadata-drift" });
-    const expected = await runtimeMarker(dependencies, target, tree);
-    const currentMatch = current.version === expected.version
-      && stableStringify(current.dependencies) === stableStringify(expected.dependencies)
-      && current.metadataHash === expected.metadataHash
-      && current.nodeModulesHash === expected.nodeModulesHash
-      && (!expectedNodeModulesHash || expected.nodeModulesHash === expectedNodeModulesHash);
-    const contentMatch = current.version === expected.version
-      && stableStringify(current.dependencies) === stableStringify(expected.dependencies)
-      && current.nodeModulesHash === expected.nodeModulesHash;
-    if (contentMatch) {
-      if (!currentMatch) {
-        const temporary = `${marker}.${process.pid}.${Date.now()}.tmp`;
-        writeFileSync(temporary, `${stableStringify(expected)}\n`, { flag: "wx" });
-        renameSync(temporary, marker);
-        console.info("[mode-pack] runtime metadata marker refreshed", { runtime: basename(target), dependencyCount: dependencies.length });
+    if (!dependenciesMatch || (expectedNodeModulesHash && current.nodeModulesHash !== expectedNodeModulesHash)) return false;
+    if ((current as { version: number }).version === 5 && fullVerification !== "none") {
+      // Preserve the existing offline-compatible v5 verification path. Its
+      // mutable aggregate marker cannot authorize a new on-use baseline.
+      const tree = await scanInstalledTree(join(target, "node_modules"));
+      if (!/^sha256:[a-f0-9]{64}$/u.test(current.nodeModulesHash)) return false;
+      if (fullVerification !== "content" && tree.metadataHash === current.metadataHash) {
+        console.info("[mode-pack] legacy npm runtime fully inspected; index migration deferred", { runtime: basename(target), entries: tree.entries.length });
+        return true;
       }
-      verifiedRuntimeTrees.set(target, { metadataHash: expected.metadataHash, nodeModulesHash: expected.nodeModulesHash });
+      if (!existsSync(join(target, "package-lock.json")) && dependencies.length === 0) writeAtomicJson(join(target, "package-lock.json"), { packages: {} });
+      const verified = await runtimeMarker(dependencies, target, tree);
+      if (verified.marker.nodeModulesHash !== current.nodeModulesHash) return false;
+      writeAtomicJson(marker, { version: 5, dependencies, metadataHash: tree.metadataHash, nodeModulesHash: current.nodeModulesHash });
+      console.info("[mode-pack] legacy npm runtime fully hashed; no new trust receipt minted", { runtime: basename(target), entries: tree.entries.length });
       return true;
     }
-    const reason = current.version !== expected.version
-      ? "marker-version"
-      : !dependenciesMatch
-        ? "selected-dependencies"
-        : "tree-content";
-    console.warn("[mode-pack] runtime cache mismatch; repairing", { runtime: basename(target), dependencyCount: dependencies.length, reason });
+    const hostReceipt = receiptPath(target);
+    if (current.version === 6 && existsSync(hostReceipt)) {
+      const receipt = JSON.parse(readFileSync(hostReceipt, "utf8"));
+      const expectedReceipt = { version: 1, platform: process.platform, arch: process.arch, dependencies,
+        nodeModulesHash: current.nodeModulesHash, metadataHash: current.metadataHash, indexHash: current.indexHash };
+      if (stableStringify(receipt) !== stableStringify(expectedReceipt) || !/^sha256:[a-f0-9]{64}$/u.test(current.indexHash)) throw new Error("Portable npm marker differs from its Host installation receipt");
+      if (fullVerification !== "none") {
+        const tree = await scanInstalledTree(join(target, "node_modules"));
+        if (fullVerification === "content" || tree.metadataHash !== current.metadataHash) {
+          console.info("[mode-pack] full npm content verification", { runtime: basename(target), dependencyCount: dependencies.length, reason: fullVerification });
+          const verified = await runtimeMarker(dependencies, target, tree);
+          if (verified.marker.indexHash !== current.indexHash) throw new Error("Portable npm cache content differs from its trusted index");
+          if (verified.marker.metadataHash !== current.metadataHash) publishRuntimeIndex(target, verified.marker, verified.index);
+        }
+      }
+      activateRuntimeIndex(target, packageContentHash, current, fullVerification === "none");
+      console.info("[mode-pack] runtime on-use integrity index reused", { runtime: basename(target), dependencyCount: dependencies.length, fullVerification });
+      return true;
+    }
+    // The offline root authenticates node_modules, not the cache's outer
+    // package.json/lock. Even a full hash of that old cache cannot mint a new
+    // receipt for those mutable files. Explicit migration re-extracts the
+    // authenticated archive (or reinstalls pinned npm input) in a fresh stage.
+    console.warn("[mode-pack] npm cache has no authenticated index; trusted input must be materialized", { runtime: basename(target), dependencyCount: dependencies.length });
     return false;
   } catch (error) {
     console.error(`[mode-pack] runtime cache verification failed for ${target}; it will be repaired`, error);
@@ -350,7 +421,7 @@ async function markerIsCurrent(target: string, dependencies: ReturnType<typeof s
   }
 }
 
-async function ensurePortableModePackageInstalledInternal(archive: PortableModePackage, selection: PortableModePackageSelection): Promise<string> {
+async function ensurePortableModePackageInstalledInternal(archive: PortableModePackage, selection: PortableModePackageSelection, fullVerification: RuntimeVerification): Promise<string> {
   await ensurePortableModePackageArchive(archive);
   const dependencies = selectedDependencies(archive, selection);
   const target = portablePackageRuntimeDirectory(archive, selection);
@@ -362,25 +433,31 @@ async function ensurePortableModePackageInstalledInternal(archive: PortableModeP
   writeFileSync(lockPath, "lock\n", { flag: "a" });
   const release = await lockfile.lock(lockPath, { realpath: false, stale: 60_000, retries: portableInstallLockRetries });
   try {
-    if (await markerIsCurrent(target, dependencies, archive.offlineRuntime?.nodeModulesHash)) {
+    if (await markerIsCurrent(target, dependencies, archive.packageContentHash, archive.offlineRuntime?.nodeModulesHash, fullVerification)) {
       console.info("[mode-pack] runtime cache reused", { runtime: basename(target), dependencyCount: dependencies.length, durationMs: Date.now() - lifecycleStartedAt });
       return target;
     }
     console.info("[mode-pack] runtime cache install started", { runtime: basename(target), dependencyCount: dependencies.length, dependencies: dependencyLabels });
+    if (dependencies.length && !archive.offlineRuntime && process.env.PI_OFFLINE === "1") throw new Error("Portable npm runtime needs a trusted pinned reinstall, unavailable in offline mode; import an authenticated offline runtime");
     const stage = runtimeStagePath(target, "stage");
     rmSync(stage, { recursive: true, force: true });
     mkdirSync(stage, { recursive: true });
     try {
       const overrides = dependencies.some((item) => item.package === "pi-lsp-extension") ? { "vscode-languageserver-protocol": "3.17.5" } : undefined;
       if (archive.offlineRuntime) {
-        await unpackPortableOfflineRuntime(join(portableModePackageDirectory(archive.packageContentHash), archive.offlineRuntime.archivePath), stage);
+        const record = findPortableModeIntegrityFile(archive, archive.offlineRuntime!.archivePath);
+        if (!record) throw new Error("Portable offline npm runtime is missing its archive integrity record");
+        const path = join(portableModePackageDirectory(archive.packageContentHash), record.path), stat = lstatSync(path);
+        if (!stat.isFile() || stat.isSymbolicLink()) throw new Error("Portable offline npm runtime archive is not a regular file");
+        verifyStoredPortableFile(path, record.bytes, record.contentHash);
+        await unpackPortableOfflineRuntime(path, stage);
       } else {
         writeFileSync(join(stage, "package.json"), `${stableStringify({ private: true, dependencies: Object.fromEntries(dependencies.map((item) => [item.package, item.version])), ...(overrides ? { overrides } : {}) })}\n`);
         if (dependencies.length) {
           const npm = resolvePortableNpmInvocation();
           await execFileAsync(npm.command, [...npm.prefix, "install", "--ignore-scripts", "--legacy-peer-deps", "--no-audit", "--no-fund"], { cwd: stage, windowsHide: true, maxBuffer: 4 * 1024 * 1024 });
         }
-        else mkdirSync(join(stage, "node_modules"));
+        else { mkdirSync(join(stage, "node_modules")); writeAtomicJson(join(stage, "package-lock.json"), { packages: {} }); }
       }
       const lock = dependencies.length ? JSON.parse(readFileSync(join(stage, "package-lock.json"), "utf8")) as { packages?: Record<string, { integrity?: string }> } : { packages: {} };
       for (const pin of dependencies) {
@@ -391,17 +468,19 @@ async function ensurePortableModePackageInstalledInternal(archive: PortableModeP
         const protocol = JSON.parse(readFileSync(join(stage, "node_modules", "vscode-languageserver-protocol", "package.json"), "utf8")) as { version?: string };
         if (protocol.version !== "3.17.5") throw new Error("Portable package requires vscode-languageserver-protocol 3.17.5");
       }
-      const stagedMarker = await runtimeMarker(dependencies, stage);
+      const { marker: stagedMarker, index: stagedIndex } = await runtimeMarker(dependencies, stage);
       if (archive.offlineRuntime && stagedMarker.nodeModulesHash !== archive.offlineRuntime.nodeModulesHash) {
         throw new Error(`Portable offline npm tree hash mismatch: expected ${archive.offlineRuntime.nodeModulesHash}, got ${stagedMarker.nodeModulesHash}`);
       }
       writeFileSync(join(stage, ".portable-install.json"), `${stableStringify(stagedMarker)}\n`);
+      writeFileSync(join(stage, ".portable-integrity-index.json"), `${stableStringify(stagedIndex)}\n`);
       const previous = runtimeStagePath(target, "broken");
       if (existsSync(target)) renameSync(target, previous);
       try {
         renameSync(stage, target);
         rmSync(previous, { recursive: true, force: true });
-        verifiedRuntimeTrees.set(target, { metadataHash: stagedMarker.metadataHash, nodeModulesHash: stagedMarker.nodeModulesHash });
+        publishRuntimeIndex(target, stagedMarker, stagedIndex);
+        activateRuntimeIndex(target, archive.packageContentHash, stagedMarker, fullVerification === "none");
         console.info("[mode-pack] runtime cache install complete", { runtime: basename(target), dependencyCount: dependencies.length, durationMs: Date.now() - lifecycleStartedAt });
       } catch (error) {
         if (existsSync(previous) && !existsSync(target)) renameSync(previous, target);
@@ -420,15 +499,28 @@ async function ensurePortableModePackageInstalledInternal(archive: PortableModeP
 
 /** Concurrent sessions selecting the same immutable dependency identity share
  * one npm transaction. Different selections retain independent target locks. */
-export async function ensurePortableModePackageInstalled(archive: PortableModePackage, selection: PortableModePackageSelection): Promise<string> {
+export async function ensurePortableModePackageInstalled(archive: PortableModePackage, selection: PortableModePackageSelection, options: { purpose?: "export" | "verify"; experimentalOnUseIntegrity?: boolean } = {}): Promise<string> {
+  // The verified archive already supplies its module identity; the on-disk
+  // manifest cannot be a prerequisite for its own first installation.
+  if (options.purpose !== "export") assertModeEnabledAtStartup({ ...archive.definition, moduleId: archive.moduleId, packageContentHash: archive.packageContentHash });
   const target = portablePackageRuntimeDirectory(archive, selection);
+  // Detached MCP/LSP/subagent launchers do not yet inherit this process's
+  // hooks. Ordinary consumers retain the existing complete metadata check;
+  // only an explicit isolated experiment may opt into the on-use-only path.
+  const fullVerification: RuntimeVerification = options.purpose === "export" || options.purpose === "verify" ? "content" : options.experimentalOnUseIntegrity === true ? "none" : "metadata";
   const existing = installationByRuntimeDirectory.get(target);
-  if (existing) return existing;
-  const installation = ensurePortableModePackageInstalledInternal(archive, selection);
-  installationByRuntimeDirectory.set(target, installation);
+  if (existing) {
+    const rank = { none: 0, metadata: 1, content: 2 };
+    if (rank[fullVerification] <= rank[existing.fullVerification]) return existing.promise;
+    await existing.promise;
+    return ensurePortableModePackageInstalled(archive, selection, options);
+  }
+  const installation = ensurePortableModePackageInstalledInternal(archive, selection, fullVerification);
+  const entry = { promise: installation, fullVerification };
+  installationByRuntimeDirectory.set(target, entry);
   try {
     return await installation;
   } finally {
-    if (installationByRuntimeDirectory.get(target) === installation) installationByRuntimeDirectory.delete(target);
+    if (installationByRuntimeDirectory.get(target) === entry) installationByRuntimeDirectory.delete(target);
   }
 }

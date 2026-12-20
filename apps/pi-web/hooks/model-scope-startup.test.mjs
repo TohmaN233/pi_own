@@ -17,22 +17,24 @@ test("new-session startup sends only explicit browser overrides", () => {
 });
 
 test("new-session startup adopts server state only while explicit overrides are unchanged", () => {
-  const ensureSource = source.slice(
+  const applySource = source.slice(
+    source.indexOf("const applyNewSessionStartState"),
     source.indexOf("const ensureNewSession"),
-    source.indexOf("const loadSlashCommands"),
   );
 
   assert.match(
-    ensureSource,
-    /result\.model && newSessionModelOverrideRef\.current === selectedModel/,
+    applySource,
+    /state\.model && newSessionModelOverrideRef\.current === selectedModel/,
   );
-  assert.match(ensureSource, /setPendingModel\(result\.model\)/);
-  assert.match(ensureSource, /setNewSessionDefaultModel\(result\.model\)/);
+  assert.match(applySource, /setPendingModel\(state\.model\)/);
+  assert.match(applySource, /setNewSessionDefaultModel\(state\.model\)/);
   assert.match(
-    ensureSource,
+    applySource,
     /thinkingLevelOverrideRef\.current === selectedThinkingLevel/,
   );
-  assert.match(ensureSource, /setThinkingLevel\(result\.thinkingLevel\)/);
+  assert.match(applySource, /setLiveThinkingLevel\(asConcreteThinkingLevel\(state\.thinkingLevel\)\)/);
+  assert.match(applySource, /setNewSessionDefaultThinkingLevel\(asConcreteThinkingLevel\(state\.thinkingLevel\)\)/);
+  assert.match(source, /applyNewSessionStartState\(result, selectedModel, selectedThinkingLevel\)/);
 });
 
 test("model-list refresh does not overwrite a live session or explicit thinking override", () => {
@@ -46,5 +48,6 @@ test("model-list refresh does not overwrite a live session or explicit thinking 
     loadModelsSource,
     /thinkingLevelOverrideRef\.current === null/,
   );
-  assert.match(loadModelsSource, /setThinkingLevel\(\(pinned[\s\S]*\?\? "auto"\)/);
+  assert.match(loadModelsSource, /setNewSessionDefaultThinkingLevel\(/);
+  assert.doesNotMatch(loadModelsSource, /setThinkingLevel\(/);
 });

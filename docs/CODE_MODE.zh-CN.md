@@ -142,7 +142,7 @@ Bash。弹窗中的 `Allow Always` 仅保存本会话的匹配目标，不写入
 包字节或共享这些状态。权限策略在 `before_agent_start` 缩小工具集后，验证以实际授权后的
 工具集为准，不会为“通过验证”重新开放被拒绝的工具。
 
-在 Windows 和宿主固定的 `pi-subagents@0.74.0` 上，分离子代理 runner 会用私有 Jiti bootstrap
+在 Windows 和宿主声明的 `pi-subagents` 版本上，分离子代理 runner 会用私有 Jiti bootstrap
 替换其成功路径的强制 `process.exit(0)` 为 `process.exitCode = 0`，让 Node 24 在 fetch/扩展
 清理后自然排空事件循环，避免已知的 `UV_HANDLE_CLOSING` 断言。失败路径仍保留上游非零
 退出；该适配只作用于子进程中经验证的 runner 源形状，既不改写上游文件，也不修改宿主
@@ -186,7 +186,7 @@ native prompt-template 资源进入快照；状态会报告漂移，显式刷新
 | --- | --- | --- |
 | `pi-lsp-extension` | 1.3.0 | 必需 |
 | `pi-permission-system` | 0.8.0 | 必需 |
-| `pi-subagents` | 0.74.0 | 宿主基底，默认启用；Code 包不再重复安装 |
+| `pi-subagents` | 以 Pi Web 的依赖声明为准 | 宿主基底，默认启用；Code 包不再重复安装 |
 | `pi-web-access` | 0.30.0 | 必需 |
 | `pi-workspace-history` | 0.4.3 | 推荐 |
 | `typescript-language-server` / `typescript` | 5.0.0 / 5.9.3 | LSP 被选择时的私有运行时依赖 |

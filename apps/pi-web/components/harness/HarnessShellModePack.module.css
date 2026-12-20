@@ -14,3 +14,15 @@
      Removing the row puts Pi's original New/session toolbar beneath the overlay. */
   visibility: hidden;
 }
+
+
+/* Reserve the same header row without mounting the education shell or its API effects. */
+.lightweight {
+  --app-viewport-height: calc(100dvh - 44px);
+  height: 100dvh;
+  overflow: hidden;
+}
+
+.spacer {
+  height: 44px;
+}

@@ -103,11 +103,11 @@ test("learning harness keeps the Pi coding-agent version at the frozen upstream 
 
 test("Pi Web overlay is explicit against its immutable public source manifest", () => {
 	assert.equal(identity.piWeb.upstream, "agegr/pi-web");
-	assert.equal(identity.piWeb.plannedVersion, "0.8.11");
-	assert.equal(identity.piWeb.plannedBaselineCommit, "28bab3c25f5f6770c9b0b745ebbfec1c27f7b948");
+	assert.equal(identity.piWeb.plannedVersion, "0.17.0");
+	assert.equal(identity.piWeb.plannedBaselineCommit, "174bff967807cdb59abb0204198d3d7cc19c862d");
 	assert.equal(identity.piWeb.integrated, true);
 	assert.equal(identity.piWeb.vendoredPath, "apps/pi-web");
-	assert.equal(identity.piWeb.downstreamSdkVersion, "1.0.4");
+	assert.equal(identity.piWeb.downstreamSdkVersion, "1.5.2");
 	assert.equal(piWebPackage.version, identity.piWeb.plannedVersion);
 	for (const packageName of [
 		"@earendil-works/pi-agent-core",
@@ -115,21 +115,21 @@ test("Pi Web overlay is explicit against its immutable public source manifest", 
 		"@earendil-works/pi-coding-agent",
 		"@earendil-works/pi-tui",
 	]) {
-		assert.equal(piWebPackage.dependencies[packageName], "1.0.4", `${packageName} is a downstream SDK version`);
+		assert.equal(piWebPackage.dependencies[packageName], "1.5.2", `${packageName} is a downstream SDK version`);
 	}
 	assert.ok(identity.piWeb.downstreamChangeSummary.trim().length > 0, "Pi Web downstream changes need provenance");
 
 	const manifestPath = join(root, identity.piWeb.manifest);
 	const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
 	assert.equal(identity.piWeb.manifest, "docs/pi-web-upstream-manifest.json");
-	assert.equal(identity.piWeb.upstreamTree, "51cdc97801ea0f8316ee6fd19ab0adcc7a8b0204");
-	assert.equal(identity.piWeb.manifestFingerprint, "d5b2b47980389f5932a9340dbf000ce46c797843");
+	assert.equal(identity.piWeb.upstreamTree, "95f37f4f62fe4b0e1bf37084a4c0dd15650c728b");
+	assert.equal(identity.piWeb.manifestFingerprint, "5370ff7c58f9517ea8bb8177a98face586606296");
 	assert.equal(git("hash-object", "--", identity.piWeb.manifest), identity.piWeb.manifestFingerprint);
 	assert.equal(manifest.version, 1);
 	assert.equal(manifest.upstream, identity.piWeb.upstream);
 	assert.equal(manifest.commit, identity.piWeb.plannedBaselineCommit);
 	assert.equal(manifest.tree, identity.piWeb.upstreamTree);
-	assert.equal(manifest.files.length, 451);
+	assert.equal(manifest.files.length, 1270);
 
 	const originalFingerprints = Object.fromEntries(manifest.files.map((file) => [file.path, file.blob]));
 	assert.equal(Object.keys(originalFingerprints).length, manifest.files.length, "upstream manifest paths must be unique");

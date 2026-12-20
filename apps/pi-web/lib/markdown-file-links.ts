@@ -20,7 +20,9 @@ export function rehypeLocalFileLinks() {
       const href = node.properties?.[key];
       if (typeof href !== "string" || !/^(?:file:|[a-zA-Z]:[\\/]|\\\\)/i.test(href)) continue;
       const path = resolveLocalFileHref(href);
-      if (path) node.properties![key] = `/__pi_file__/${encodeURIComponent(path)}`;
+      const fragmentAt = href.indexOf("#");
+      const fragment = fragmentAt < 0 ? "" : href.slice(fragmentAt);
+      if (path) node.properties![key] = `/__pi_file__/${encodeURIComponent(path)}${fragment}`;
     }
   };
 }

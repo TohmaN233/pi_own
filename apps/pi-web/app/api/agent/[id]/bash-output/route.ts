@@ -61,7 +61,11 @@ export async function GET(
       }, { status: 413 });
     }
     return NextResponse.json({ success: true, data: { output: result.content } });
-  } catch {
-    return NextResponse.json({ error: "full output unavailable" }, { status: 404 });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      return NextResponse.json({ error: "完整输出已清理或不在本机。对话中的截断输出仍可查看。" }, { status: 410 });
+    }
+    console.error("[shell-output] read failed", { sessionId: id, error });
+    return NextResponse.json({ error: "读取完整输出失败" }, { status: 500 });
   }
 }

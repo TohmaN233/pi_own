@@ -79,9 +79,14 @@ export async function installMissingBundledDomainWorkflows(entries: readonly Ver
 }
 
 /** Startup is order independent: readiness is queried synchronously or announced by Pi-CAW later. */
-export function registerBundledDomainWorkflowInstaller(pi: Pick<ExtensionAPI, "events" | "sendMessage">, requiredIds: readonly string[], options: { directory?: string } = {}) {
+export function registerBundledDomainWorkflowInstaller(pi: Pick<ExtensionAPI, "events" | "sendMessage">, requiredIds: readonly string[], options: { directory?: string; setTimeout?: typeof setTimeout; clearTimeout?: typeof clearTimeout } = {}) {
   type State = { sessionId: string; verified: Promise<VerifiedBundle[]>; pending?: Promise<void>; error?: Error; available: boolean; reported: boolean };
   let state: State | undefined, disposed = false;
+  const inFlight = new Set<Promise<void>>();
+  const hostCommands = new Set<Promise<void>>();
+  const hostFailures = new Set<unknown>();
+  const scheduleTimeout = options.setTimeout ?? setTimeout, cancelTimeout = options.clearTimeout ?? clearTimeout;
+  const disposedCommand = new Error("Bundled Workflow installer disposed before the next Host command");
   const report = (current: State, error: Error) => {
     current.error = error;
     if (disposed || state !== current || current.reported) return;
@@ -90,21 +95,32 @@ export function registerBundledDomainWorkflowInstaller(pi: Pick<ExtensionAPI, "e
     pi.sendMessage({ customType: "bundled-domain-workflows-unavailable", content: `默认 Workflow 暂不可用：${error.message}`, display: true }, { triggerTurn: false });
   };
   const command = (current: State): Command => (operation, args) => new Promise((resolveResult, reject) => {
-    if (disposed || state !== current) { reject(new Error("Bundled Workflow installer session changed")); return; }
-    const timer = setTimeout(() => reject(new Error(`Bundled Workflow Host command timed out: ${operation}`)), 120000);
+    if (disposed) { reject(disposedCommand); return; }
+    if (state !== current) { reject(new Error("Bundled Workflow installer session changed")); return; }
+    let acknowledge: () => void, fail: (error: unknown) => void;
+    const completion = new Promise<void>((resolve, reject) => { acknowledge = resolve; fail = reject; });
+    hostCommands.add(completion);
+    // A local deadline ends this caller's wait, not the Host command's ownership.
+    void completion.then(() => hostCommands.delete(completion), () => hostCommands.delete(completion));
+    const timer = scheduleTimeout(() => reject(new Error(`Bundled Workflow Host command timed out: ${operation}`)), 120000);
     try { pi.events.emit("pi-caw:host-command", { session_id: current.sessionId, operation, args,
-      resolve: (result: unknown) => { clearTimeout(timer); resolveResult(result); }, reject: (error: unknown) => { clearTimeout(timer); reject(error); } }); }
-    catch (error) { clearTimeout(timer); reject(error); }
+      resolve: (result: unknown) => { cancelTimeout(timer); acknowledge(); resolveResult(result); }, reject: (error: unknown) => { cancelTimeout(timer); hostFailures.add(error); fail(error); reject(error); } }); }
+    catch (error) { cancelTimeout(timer); hostFailures.add(error); fail!(error); reject(error); }
   });
   const begin = (current: State) => {
     if (disposed || current !== state || current.pending || current.error) return;
-    current.pending = (async () => {
+    const operation = (async () => {
       const entries = await current.verified;
+      if (disposed) return;
       const result = await installMissingBundledDomainWorkflows(entries, requiredIds, command(current));
       if (disposed || current !== state) return;
       current.available = true;
       console.info("[bundled-domain-workflows] reconciled", { sessionId: current.sessionId, ...result });
-    })().catch(error => report(current, error instanceof Error ? error : new Error(String(error))));
+    })();
+    inFlight.add(operation);
+    current.pending = operation.catch(error => {
+      if (error !== disposedCommand) report(current, error instanceof Error ? error : new Error(String(error)));
+    }).finally(() => inFlight.delete(operation));
   };
   const query = (current: State) => { const request = { session_id: current.sessionId, ready: false }; pi.events.emit("pi-caw:host-readiness", request); if (request.ready) begin(current); };
   const release = pi.events.on("pi-caw:host-ready", value => { const event = value as { session_id?: string }; if (state && event.session_id === state.sessionId) begin(state); });
@@ -127,6 +143,20 @@ export function registerBundledDomainWorkflowInstaller(pi: Pick<ExtensionAPI, "e
       if (current.error) throw current.error;
       if (!current.available) throw new Error("Bundled Workflow installation did not complete");
     },
-    dispose() { disposed = true; state = undefined; release(); },
+    async dispose() {
+      disposed = true; state = undefined; release();
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let results: PromiseSettledResult<void>[];
+      try {
+        results = await Promise.race([
+          Promise.allSettled([...inFlight, ...hostCommands]),
+          new Promise<never>((_, reject) => { timer = scheduleTimeout(() => reject(Object.assign(new Error("Bundled Workflow Host completion remains unconfirmed; storage teardown is blocked"), { code: "BUNDLED_WORKFLOW_STOP_PENDING" })), 120000); }),
+        ]);
+      } finally { if (timer !== undefined) cancelTimeout(timer); }
+      const failures = [...new Set([...hostFailures, ...results.filter((result): result is PromiseRejectedResult => result.status === "rejected" && result.reason !== disposedCommand).map(result => result.reason)])];
+      hostFailures.clear(); // Only a completed disposal has observed these exact errors.
+      if (failures.length === 1) throw failures[0];
+      if (failures.length > 1) throw new AggregateError(failures, "Bundled Workflow Host commands failed during shutdown");
+    },
   };
 }

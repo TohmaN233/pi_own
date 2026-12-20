@@ -1,0 +1,6 @@
+{
+  "schemaVersion": 1,
+  "module": "packages/evals/src/course-quality.ts",
+  "normalization": "utf8-lf",
+  "sourceSha256": "66a550c79354006aed76f2a948d719e32230064c468e6366080e5eb179af1c24"
+}

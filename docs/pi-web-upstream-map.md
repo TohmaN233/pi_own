@@ -1,15 +1,15 @@
 # Pi Web upstream map
 
-Frozen upstream: `agegr/pi-web` v0.8.11 at `28bab3c25f5f6770c9b0b745ebbfec1c27f7b948`.
+Frozen upstream: `agegr/pi-web` v0.17.0 at `174bff967807cdb59abb0204198d3d7cc19c862d`.
 
-The complete upstream tree is vendored under `apps/pi-web`. `docs/pi-web-upstream-manifest.json` records every upstream Git blob. The baseline test verifies every retained file and requires all downstream modifications to be named explicitly.
+The application tree is integrated under `apps/pi-web`. `docs/pi-web-upstream-manifest.json` records the complete upstream Git tree. Omitted demo files, upstream automation and the retired builtin subagent scheduler are explicitly recorded as downstream removals. The baseline test verifies every retained file and requires all downstream modifications to be named explicitly.
 
 ## Retained directly
 
-- Pi `AgentSession` creation and registry in `lib/rpc-manager.ts`, apart from the documented direct-root-fork header materialization hook.
+- Native Pi `AgentSession` creation and registry in `lib/rpc-manager-base.ts`, with the Mode Pack overlay in `lib/rpc-manager.ts`.
 - Pi JSONL session browsing, restoration, branching, and export.
 - Agent command transport and SSE reconnection.
-- Provider/model, plugin, Skill, file, worktree, Markdown, KaTeX, Mermaid, and PWA behavior.
+- Provider/model, native MCP configuration and OAuth, Codemode preferences, embedded terminal, plugin, Skill, file, worktree, Markdown, KaTeX, Mermaid, and PWA behavior.
 
 ## Thin adaptations to upstream files
 
@@ -17,11 +17,11 @@ The complete upstream tree is vendored under `apps/pi-web`. `docs/pi-web-upstrea
 
 - `app/page.tsx` mounts the Learning Harness shell around the native `AppShell`.
 - Pi agent routes bind or reconcile Harness metadata before a model command and on SSE restoration; fork/clone recovery validates arbitrary copied binding ancestry and only re-adopts from an exact durable ancestor. A direct empty fork is the sole exception: the privileged adapter first verifies that its JSONL header names the supplied parent exactly.
-- `lib/rpc-manager.ts` writes the new child JSONL header during a root fork with no copied entries, then discards that temporary manager. This makes the existing Pi parent link observable to the privileged adapter; `lib/rpc-manager.test.mjs` covers the reopenable direct-fork file. It also installs a hidden per-session course-grounding extension and gates only assistant start/update/snapshot output for an active grounded run; user messages and tool execution progress remain on the native transport.
+- `lib/rpc-manager-base.ts` materializes direct empty fork headers and preserves the SDK-native lifecycle. `lib/rpc-manager.ts` owns the Mode Pack overlay, course grounding and current tool selection. Native MCP is prepared before prompts only for eligible sessions; its read-only policy uses the current Mode Pack selection rather than stale generic transcript pins. Scoped course/Study workflow children retain their existing MCP policy. The overlay gates only grounded assistant output; user messages and tool execution progress remain on the native transport.
 - `components/SessionSidebar.tsx` invalidates stale running-session polling responses by generation instead of aborting normal development-mode fetches, which Next reported as an issue during StrictMode cleanup. `components/SessionSidebar.test.mjs` guards that polling boundary.
-- `components/AppShell.file-viewer-state.test.mjs` and `hooks/useAgentSession.test.mjs` normalize vendored CRLF source text before inspecting source-level invariants. `lib/project-command-env.test.mjs` uses the explicitly simulated platform delimiter. `lib/directory-browser.test.mjs` and `lib/subagent-input.test.mjs` keep their non-link assertions unconditional, while only their separate symbolic-link cases skip when Windows itself refuses link creation. `lib/model-discovery.test.mjs` isolates the SDK auth directory for its credential-resolution test.
+- Source-inspection tests normalize CRLF where necessary, and React fixtures import the same explicit module identity as production. Filesystem and MCP tests isolate the effective Windows home, use directory junctions for directory-link fixtures, and quote shell paths. The terminal lease tests wait for the real asynchronous Windows ConPTY startup before advancing fake timers.
 - `next.config.ts`, its tracing contract test, and `tsconfig.json` allow the vendored app to consume typed Harness source packages from the repository root.
-- `package.json` declares `jszip` directly for course archive import.
+- `package.json` retains course archive/PDF/plugin dependencies and newer Pi SDK 1.0.4, with Next 16.3.8 and upstream xterm/node-pty terminal dependencies. Standalone compilation remains a Host tool and the sole general subagent scheduler remains Host-owned pi-subagents.
 - `lib/directory-browser.ts` and `lib/file-access.ts` resolve the host home directory through `lib/runtime-home.ts` at runtime. Static file tracing previously traversed the Windows user's unrelated files and exhausted the build heap; `lib/runtime-home.test.mjs` runs the actual Next file tracer against a private-home fixture to guard the boundary.
 - `app/api/sessions/[id]/export/route.ts` leaves the SDK's absolute exporter URL as a native runtime import with `webpackIgnore`, preserving the CLI fallback without generating an unresolved Webpack dependency context.
 

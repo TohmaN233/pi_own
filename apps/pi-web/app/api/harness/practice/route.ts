@@ -1,3 +1,4 @@
+import { startupRouteRefusal } from "@/lib/startup-route-admission";
 import { getLearningHarness } from "@/lib/harness-server";
 import { harnessHttpStatus, logHarnessOperationalError } from "@/lib/harness-http";
 import {
@@ -13,6 +14,8 @@ import {
 export const dynamic = "force-dynamic";
 
 export async function GET(request: Request) {
+  const startupRefusal = startupRouteRefusal("/api/harness"); if (startupRefusal) return startupRefusal;
+
   try {
     const sessionId = new URL(request.url).searchParams.get("sessionId");
     if (!sessionId) return practiceError(new Error("sessionId is required"), 400);
@@ -24,6 +27,8 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
+  const startupRefusal = startupRouteRefusal("/api/harness"); if (startupRefusal) return startupRefusal;
+
   try {
     const body = requirePracticeObject(await request.json());
     const sessionId = requirePracticeString(body, "sessionId");

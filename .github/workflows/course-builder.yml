@@ -32,7 +32,9 @@ jobs:
           PI_TEST_XELATEX: "1"
         run: node --experimental-strip-types --test scripts/course-builder*.test.mjs
       - name: Build pinned repository model data and packages
-        run: npm run build
+        run: |
+          cp -R third_party/pi-model-data packages/ai/src/providers/data
+          npm run build:offline
       - name: Repository type and formatting checks
         run: npm run check && git diff --exit-code
       - name: Runtime plugin and importer tests

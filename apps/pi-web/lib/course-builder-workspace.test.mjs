@@ -11,7 +11,7 @@ test("real workspace routes edit and link a dormant course, then activate the sa
   mkdirSync(cwd);
   const skillsRoot = join(root, "skills");
   cpSync(new URL("../../../skills/", import.meta.url), skillsRoot, { recursive: true });
-  const env = { PI_SKILLS_DIR: skillsRoot, PI_LEARNING_HARNESS_DIR: join(root, "harness"), PI_CODING_AGENT_DIR: join(root, "agent"), PI_MODE_PACK_STORE_PATH: join(root, "mode-packs.json"), ANTHROPIC_API_KEY: "offline-fixture-no-provider-request" };
+  const env = { PI_SKILLS_DIR: skillsRoot, PI_LEARNING_HARNESS_DIR: join(root, "harness"), PI_CODING_AGENT_DIR: join(root, "agent"), PI_CAW_DIR: join(root, "caw"), PI_MODE_PACK_STORE_PATH: join(root, "mode-packs.json"), ANTHROPIC_API_KEY: "offline-fixture-no-provider-request" };
   const saved = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]));
   Object.assign(process.env, env);
   const originalFetch = globalThis.fetch;
@@ -169,7 +169,22 @@ test("real workspace routes edit and link a dormant course, then activate the sa
   const draft = host.saveSemesterPlan(sid, semester, 0);
   const live = rpc.getRpcSession(sid);
   const { registerCourseWorkflowControl, statusCourseWorkflowTask } = await jiti.import("./course-workflow-tasks.ts");
-  const workflowRevision = "fixture-course-production-revision";
+  // The fake dispatcher exposes an actual immutable, nongated legacy graph.
+  // Deck admission reads and verifies that exact revision before starting.
+  const { readBundledDomainWorkflows } = await jiti.import("./bundled-domain-workflows.ts");
+  const { validatePortableWorkflowPackage } = await import("pi-caw/core/workflow-package.mjs");
+  const { revisionHash } = await import("pi-caw/core/workflow-revisions.mjs");
+  const bundle = (await readBundledDomainWorkflows()).find(entry => entry.id === "course-production");
+  assert.ok(bundle, "the course production fixture must exist");
+  const { snapshot: workflowSnapshot } = validatePortableWorkflowPackage(JSON.parse(readFileSync(bundle.packagePath, "utf8")));
+  delete workflowSnapshot.revision_hash;
+  for (const node of workflowSnapshot.workflow.nodes) {
+    if (node.executor?.tool === "course_artifact_review") node.executor.tool = "course_artifact_compile";
+  }
+  const workflowRevision = revisionHash(workflowSnapshot);
+  const revisions = join(env.PI_CAW_DIR, "workflows", "wf-course-production.pack", "revisions");
+  mkdirSync(revisions, { recursive: true });
+  writeFileSync(join(revisions, `${workflowRevision}.json`), JSON.stringify(workflowSnapshot));
   const workflowRuns = new Map();
   let refuseNextWorkflowStart = false;
   const releaseWorkflowControl = registerCourseWorkflowControl(sid, async (operation, args) => {

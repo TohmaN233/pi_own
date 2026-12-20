@@ -4,6 +4,7 @@ import { closeSync, mkdirSync, openSync } from "node:fs";
 import { access, readFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { assertStudyWorkerEnabled, studyWorkerEnvironment } from "./startup-worker-admission";
 
 export function studyAgentPaths() {
   const directory = resolve(process.env.PI_LEARNING_HARNESS_DIR || join(getAgentDir(), "learning-harness"));
@@ -27,6 +28,7 @@ export async function studyAgentWorkerScript() {
 
 /** The SQLite queue owns admission/concurrency; these ordinary-user workers only drain existing tasks. */
 export async function launchStudyAgentWorker(projectId: string, script?: string) {
+  assertStudyWorkerEnabled();
   const paths = studyAgentPaths();
   const entry = script ?? await studyAgentWorkerScript();
   mkdirSync(paths.directory, { recursive: true });
@@ -34,6 +36,7 @@ export async function launchStudyAgentWorker(projectId: string, script?: string)
   try {
     const child = spawn(process.execPath, [entry, "--database", paths.databasePath, "--project", projectId, "--agent-dir", paths.agentDir], {
       cwd: dirname(entry), detached: true, windowsHide: true, stdio: ["ignore", log, log],
+      env: studyWorkerEnvironment(paths.agentDir),
     });
     await new Promise<void>((resolveSpawn, reject) => { child.once("spawn", resolveSpawn); child.once("error", reject); });
     child.unref();

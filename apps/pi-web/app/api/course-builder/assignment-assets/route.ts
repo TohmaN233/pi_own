@@ -1,8 +1,10 @@
+import { startupRouteRefusal } from "@/lib/startup-route-admission";
 import { isApiRequestAllowed } from "@/lib/request-security";
 import { requireCourseBuilderWorkspace, builderError, builderString } from "@/lib/course-builder-request";
 import {
 	listAssignmentAssets,
 	readAssignmentAssetBytes,
+	readAssignmentDownload,
 	readAssignmentSource,
 	saveAssignmentSource,
 } from "@/lib/course-builder-assignment-assets";
@@ -11,6 +13,8 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 export async function GET(request: Request) {
+  const startupRefusal = startupRouteRefusal("/api/course-builder"); if (startupRefusal) return startupRefusal;
+
 	if (!isApiRequestAllowed(request)) return Response.json({ error: "Untrusted request" }, { status: 403 });
 	try {
 		const query = new URL(request.url).searchParams;
@@ -19,9 +23,12 @@ export async function GET(request: Request) {
 		await requireCourseBuilderWorkspace(sessionId);
 		const path = query.get("path");
 		if (!path) return Response.json(await listAssignmentAssets(sessionId, assignmentId), { headers: { "cache-control": "no-store" } });
-		if (query.get("type") === "pdf") {
-			const bytes = await readAssignmentAssetBytes(sessionId, assignmentId, path);
-			return new Response(new Uint8Array(bytes), { headers: { "content-type": "application/pdf", "content-disposition": `inline; filename="${encodeURIComponent(path.split("/").at(-1) ?? "assignment.pdf")}"`, "cache-control": "no-store", "x-content-type-options": "nosniff" } });
+		const download = query.get("download") === "1";
+		if (query.get("type") === "pdf" || download) {
+			const bytes = download ? await readAssignmentDownload(sessionId, assignmentId, path) : await readAssignmentAssetBytes(sessionId, assignmentId, path);
+			const filename = (path.split("/").at(-1) ?? "assignment").replace(/[^\p{L}\p{N}._-]+/gu, "-");
+			const type = filename.toLowerCase().endsWith(".pdf") ? "application/pdf" : "text/plain; charset=utf-8";
+			return new Response(new Uint8Array(bytes), { headers: { "content-type": type, "content-disposition": `${download ? "attachment" : "inline"}; filename="${filename}"`, "cache-control": "no-store", "x-content-type-options": "nosniff" } });
 		}
 		return Response.json(await readAssignmentSource(sessionId, assignmentId, path), { headers: { "cache-control": "no-store" } });
 	} catch (error) {
@@ -30,6 +37,8 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
+  const startupRefusal = startupRouteRefusal("/api/course-builder"); if (startupRefusal) return startupRefusal;
+
 	if (!isApiRequestAllowed(request)) return Response.json({ error: "Untrusted request" }, { status: 403 });
 	try {
 		if (request.headers.get("x-course-builder-teacher") !== "1") return Response.json({ error: "Teacher workspace action required" }, { status: 403 });

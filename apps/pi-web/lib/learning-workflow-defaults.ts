@@ -3,6 +3,15 @@ import { contentHash } from "../../../packages/harness-core/src/index.ts";
 import { studyModePhaseForSnapshot } from "./study-mode-policy";
 
 export const LEARNING_WORKFLOW_CONTROL_MARKER = "Learning Workflow defaults: library-preferences/v2";
+/** Exact historical IDs retired after their teaching methods moved into Workflows. */
+export const RETIRED_LEARNING_SKILL_IDS: ReadonlySet<string> = new Set([
+  "education.lesson-blueprint", "education.learning-to-learn", "education.feynman-teach-back",
+  "education.evidence-ledger", "education.curriculum-continuity", "education.learn-by-doing",
+  "education.visual-explanation",
+]);
+export function isRetiredLearningSkill(kind: string, id: string): boolean {
+  return kind === "skill" && RETIRED_LEARNING_SKILL_IDS.has(id);
+}
 /** Execution guidance belongs only to the dedicated Study/Research Host. */
 export const STUDY_WORKFLOW_EXECUTION_PROMPT = "Use /caw to open Workbench and caw route for compact matching enabled Ready Workflow metadata. All installed Workflows are selectable; modes supply editable saved defaults. For a question that benefits from a focused explanation Workflow, use study_workflow prepare with the current question and selected public sourceIds, then start its exact task to run study-explanation; use status/list/cancel to manage that bound task. Its child receives only frozen selected sources and the bounded question, never whole chat history or the Skill library. Other enabled Workflows use normal caw run and their own required capabilities. Enabling a Workflow does not grant missing domain tools or private resources. Keep ordinary questions direct. Approval, publication, private teacher resources and Assessment answer gates remain Host authorities.";
 const PREVIOUS_STUDY_PROMPT_HASHES = new Set([
@@ -20,9 +29,13 @@ export function needsLearningWorkflowDefaults(snapshot: Pick<ResourceSnapshot, "
 }
 export function learningWorkflowDefaultsDraft(previous: ModePackDefinition, defaults: ModePackDraft): ModePackDraft {
   const { contentHash: _hash, ...draft } = previous;
+  void _hash;
   return { ...draft, revision: previous.revision + 1,
     systemPrompt: isPreviousStudyDefaultPrompt(previous.systemPrompt) ? defaults.systemPrompt : previous.systemPrompt,
-    components: previous.components.map(({ version: _version, contentHash: _contentHash, ...component }) => component)
+    components: previous.components.map(({ version: _version, contentHash: _contentHash, ...component }) => {
+      void _version; void _contentHash;
+      return component;
+    })
       .concat(previous.components.some(component => component.type === "skill" && component.id === "pi-caw") ? []
         : [{ type: "skill", id: "pi-caw", required: false, enabled: true, delivery: "native-skill" }]),
     instructions: [...previous.instructions, LEARNING_WORKFLOW_CONTROL_MARKER],

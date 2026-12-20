@@ -4,7 +4,7 @@ import { createEventBus, type Extension } from "@earendil-works/pi-coding-agent"
 import { parsePortableModePackage } from "../../../packages/mode-pack-host/src/portable-mode-package.ts";
 import { loadModeExtensions } from "./mode-extension-loader";
 import { portablePackageRuntimeDirectory } from "./portable-mode-package-install";
-import { portableModePackageDirectory } from "./portable-mode-pack-registry";
+import { portableModePackageDirectory, withPortableModePackageCandidate } from "./portable-mode-pack-registry";
 import { qualifyModePublicRegistrations } from "./mode-public-registration";
 
 const [packageDirectory, cwd, modeScope, overridesJson = "{}"] = process.argv.slice(2);
@@ -34,7 +34,14 @@ const paths = archive.resources.filter((resource) => resource.kind === "extensio
     ? [join(selectedArchive === archive ? scopedPackageDirectory : portableModePackageDirectory(selectedArchive.packageContentHash), source.path)]
     : source.entries.map(entry => join(portablePackageRuntimeDirectory(selectedArchive, selection), "node_modules", source.package, entry));
 });
-const result = await loadModeExtensions(paths, cwd, createEventBus(), undefined, archive, modeScope, additionalArchives);
+let evaluate = () => loadModeExtensions(paths, cwd, createEventBus(), undefined, archive, modeScope, additionalArchives);
+// These parsed, hash-bound incoming packages have not been registered yet.
+// Keep their execution authority inside this exact probe operation.
+for (const candidate of [archive, ...additionalArchives].reverse()) {
+  const nested = evaluate;
+  evaluate = () => withPortableModePackageCandidate(candidate, nested);
+}
+const result = await evaluate();
 if (result.errors.length) throw new Error(`Portable registration probe could not load extensions: ${result.errors.map(({ path, error }) => `${path}: ${error}`).join("; ")}`);
 if (result.extensions.length !== paths.length) throw new Error(`Portable registration probe loaded ${result.extensions.length} of ${paths.length} extensions`);
 const hostTools = new Set([archive.definition, ...(archive.profiles ?? [])].flatMap((definition) => definition.tools));

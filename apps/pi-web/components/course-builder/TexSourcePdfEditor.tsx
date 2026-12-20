@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { PdfPreview, type PdfLocation } from "@/components/PdfPreview";
 
 type SourceQuery = { line: number } | { page: number; x: number; y: number };
@@ -54,6 +54,7 @@ export function TexSourcePdfEditor(props: {
 	pdfPaneTestId: string;
 }) {
 	const textareaRef = useRef<HTMLTextAreaElement>(null);
+	const sourceScrollRef = useRef({ top: 0, left: 0 });
 	const sourceRef = useRef(props.source);
 	const syncKeyRef = useRef("");
 	const locateRequestRef = useRef(0);
@@ -70,6 +71,12 @@ export function TexSourcePdfEditor(props: {
 		locateRequestRef.current += 1;
 		setPdfLocation(undefined);
 	}, [props.source, syncKey]);
+	useLayoutEffect(() => {
+		const editor = textareaRef.current;
+		if (!editor) return;
+		editor.scrollTop = sourceScrollRef.current.top;
+		editor.scrollLeft = sourceScrollRef.current.left;
+	}, [props.source]);
 
 	function invalidateForEdit(nextSource: string) {
 		locateRequestRef.current += 1;
@@ -165,11 +172,11 @@ export function TexSourcePdfEditor(props: {
 		<div className="tex-source-preview-split">
 			<section className="tex-source-pane" data-testid={props.sourcePaneTestId} aria-label={props.sourcePaneLabel}>
 				{props.sourceBefore}
-				<label className="tex-source-label">{props.sourceLabel}<textarea className="tex-source-textarea" ref={textareaRef} wrap="soft" aria-label={props.sourceLabel} spellCheck={false} disabled={props.disabled} value={props.source} onDoubleClick={locateCursor} onChange={(event) => invalidateForEdit(event.target.value)} /></label>
+				<label className="tex-source-label">{props.sourceLabel}<textarea className="tex-source-textarea" ref={textareaRef} wrap="soft" aria-label={props.sourceLabel} spellCheck={false} disabled={props.disabled} value={props.source} onDoubleClick={locateCursor} onScroll={(event) => { sourceScrollRef.current = { top: event.currentTarget.scrollTop, left: event.currentTarget.scrollLeft }; }} onChange={(event) => { sourceScrollRef.current = { top: event.currentTarget.scrollTop, left: event.currentTarget.scrollLeft }; invalidateForEdit(event.target.value); }} /></label>
 				{props.sourceAfter}
 			</section>
 			<section className="tex-pdf-pane" data-testid={props.pdfPaneTestId} aria-label={props.pdfPaneLabel}>
-				{props.pdfUrl ? <PdfPreview key={props.pdfUrl} url={props.pdfUrl} title={props.pdfTitle} location={pdfLocation} onSourceLocate={props.sync ? (position) => void locate(position) : undefined} /> : props.pdfFallback}
+				{props.pdfUrl ? <PdfPreview url={props.pdfUrl} title={props.pdfTitle} location={pdfLocation} onSourceLocate={props.sync ? (position) => void locate(position) : undefined} /> : props.pdfFallback}
 			</section>
 		</div>
 		<style>{`.tex-source-pdf-editor{flex:1;min-height:0;display:flex;flex-direction:column;gap:10px}.tex-source-sync-error{color:#d06040}.tex-source-sync-notice{color:var(--text-muted)}.tex-source-preview-split{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px;overflow:hidden}.tex-source-pane,.tex-pdf-pane{min-width:0;min-height:0;overflow:auto;border:1px solid var(--border);background:color-mix(in srgb,var(--bg-panel) 76%,transparent);padding:12px;display:flex;flex-direction:column;gap:10px}.tex-source-pane label{display:flex;flex-direction:column;gap:5px;font-size:12px}.tex-source-label{flex:1;min-height:0}.tex-source-pane input,.tex-source-pane textarea{border:1px solid var(--border);background:var(--bg-panel);color:var(--text);font:inherit;padding:9px}.tex-source-textarea{flex:1;min-height:320px;resize:vertical;width:100%;min-width:0;box-sizing:border-box;white-space:pre-wrap;overflow-wrap:anywhere;overflow-x:hidden;tab-size:2;font:13px/1.6 var(--font-mono)}.tex-source-pane details textarea{width:100%;min-height:120px;box-sizing:border-box}.tex-pdf-pane iframe{min-height:0;flex:1;width:100%;border:0}.tex-pdf-placeholder{margin:auto;max-width:34rem;padding:18px;color:var(--text-muted);font-size:13px;line-height:1.6}.tex-pdf-placeholder strong{color:var(--text)}.tex-pdf-placeholder ul{padding-left:20px}.tex-pdf-placeholder a{color:var(--accent)}@media(max-width:760px){.tex-source-preview-split{grid-template-columns:1fr;overflow:visible}.tex-source-pane,.tex-pdf-pane{min-height:420px}.tex-pdf-pane{height:560px}}`}</style>

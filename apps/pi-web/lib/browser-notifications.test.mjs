@@ -1,8 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createJiti } from "jiti";
 
+const jiti = createJiti(import.meta.url, { tsconfigPaths: true });
+
+// Through jiti: the module now imports the request classification, which Node's
+// own loader cannot resolve from an extensionless specifier.
 async function loadSubject() {
-  return import("./browser-notifications.ts");
+  return jiti.import("./browser-notifications.ts");
 }
 
 test("uses a service worker notification when a registration is available", async () => {
@@ -28,12 +33,16 @@ test("uses a service worker notification when a registration is available", asyn
 
   assert.equal(delivery, "service-worker");
   assert.equal(constructorCalled, false);
+  // The service worker reads shownAt to keep the same completion's push quiet (#1515).
+  const shownAt = shown[0]?.options.data.shownAt;
+  assert.equal(typeof shownAt, "number");
   assert.deepEqual(shown, [{
     title: "Session complete",
     options: {
       body: "Task finished.",
       tag: "session-complete:session-1",
-      data: { url: "/?session=session-1" },
+      renotify: true,
+      data: { url: "/?session=session-1", shownAt },
     },
   }]);
 });
@@ -106,13 +115,13 @@ test("shows notifications when the page is hidden", async () => {
   assert.equal(focusChecked, false);
 });
 
-test("shows notifications when the visible page is unfocused", async () => {
+test("does not interrupt a visible conversation even when an embedded page reports no focus", async () => {
   const { shouldShowBrowserNotification } = await loadSubject();
 
   assert.equal(shouldShowBrowserNotification({
     visibilityState: "visible",
     hasFocus: () => false,
-  }), true);
+  }), false);
 });
 
 test("skips notifications only when the visible page is focused", async () => {

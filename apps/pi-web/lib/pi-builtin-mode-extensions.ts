@@ -26,7 +26,7 @@ export function createPiBuiltinModeExtensions(
  * deferred and hidden tools must keep their native exposure instead of being
  * promoted to direct declarations by the Host's mode verification. */
 export function nativeMcpDirectToolNames(extensions: Array<{ path?: string; tools?: ReadonlyMap<string, unknown> }>): string[] {
-  return extensions.filter((extension) => extension.path === PI_NATIVE_MCP_EXTENSION_PATH).flatMap((extension) =>
+  return extensions.filter((extension) => (extension.path === PI_NATIVE_MCP_EXTENSION_PATH || extension.path === "builtin:mcp")).flatMap((extension) =>
     [...(extension.tools ?? [])].flatMap(([name, registered]) => {
       if (!registered || typeof registered !== "object" || !("definition" in registered)) return [];
       const definition = registered.definition;

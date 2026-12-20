@@ -1,4 +1,5 @@
 import { hasJsonContentType } from "./request-security";
+import { assertPortableRouteSession } from "./startup-route-admission";
 
 /** Reject oversized streams before JSON parsing; all UI actions have explicit fields. */
 export async function readStudyRequest(request: Request): Promise<Record<string, unknown>> {
@@ -25,6 +26,7 @@ export async function readStudyRequest(request: Request): Promise<Record<string,
 
 export function studyText(value: unknown, name: string, max = 256): string {
   if (typeof value !== "string" || !value.trim() || value.length > max || value.includes("\0")) throw new Error(`Invalid ${name}`);
+  if (name === "sessionId") assertPortableRouteSession(value);
   return value;
 }
 

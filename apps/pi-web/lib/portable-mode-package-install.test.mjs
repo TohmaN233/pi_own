@@ -1,12 +1,22 @@
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import test from "node:test";
 import { createJiti } from "jiti";
+import { isPortableNpmRuntimePath, portableNpmRuntimeIntegrityStats } from "./portable-npm-runtime-integrity.mjs";
+
+function removeFixtureTree(target, root) {
+  const fixture = relative(resolve(tmpdir()), resolve(root));
+  assert.ok(fixture && !isAbsolute(fixture) && fixture !== ".." && !fixture.startsWith(`..${sep}`));
+  const local = relative(resolve(root), resolve(target));
+  assert.ok(!isAbsolute(local) && local !== ".." && !local.startsWith(`..${sep}`));
+  rmSync(target, { recursive: true, force: true });
+}
 
 const jiti = createJiti(import.meta.url, { tsconfigPaths: true });
 const { contentHash } = await jiti.import("../../../packages/harness-core/src/index.ts");
+const { createPortableModePackage } = await jiti.import("../../../packages/mode-pack-host/src/index.ts");
 const { bundledCodeModePackage } = await jiti.import("./bundled-code-mode-package.ts");
 const { ensurePortableModePackageInstalled, invalidatePortableRuntimeVerification, portablePackageRuntimeDirectory, resolvePortableNpmInvocation } = await jiti.import("./portable-mode-package-install.ts");
 
@@ -14,13 +24,13 @@ test("resolves a packaged POSIX npm executable without npm_execpath", { skip: pr
   const root = join(tmpdir(), `pi-own-npm-path-${Date.now()}`);
   const bin = join(root, "bin"); const npm = join(bin, "npm");
   mkdirSync(bin, { recursive: true }); writeFileSync(npm, "#!/bin/sh\nexit 0\n"); chmodSync(npm, 0o755);
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  t.after(() => removeFixtureTree(root, root));
   assert.deepEqual(resolvePortableNpmInvocation({ environment: { PATH: bin }, platform: "linux", executablePath: join(root, "node", "bin", "node") }), { command: npm, prefix: [] });
 });
 
 test("portable installer publishes and repairs independent zero-npm selections", { concurrency: false }, async (t) => {
   const previous = process.env.PI_CODING_AGENT_DIR; const root = join(tmpdir(), `pi-own-installer-${Date.now()}`); process.env.PI_CODING_AGENT_DIR = root;
-  t.after(() => { if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = previous; rmSync(root, { recursive: true, force: true }); });
+  t.after(() => { if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = previous; removeFixtureTree(root, root); });
   const archive = bundledCodeModePackage();
   const first = { resources: [{ kind: "skill", id: "grill-me", enabled: true }] };
   const second = { resources: [{ kind: "skill", id: "incremental-implementation", enabled: true }] };
@@ -29,11 +39,15 @@ test("portable installer publishes and repairs independent zero-npm selections",
   assert.equal(dirname(resolve(legacyDirectory)), resolve(root, "mode-packs", "runtimes"));
   mkdirSync(legacyDirectory, { recursive: true });
   assert.equal(portablePackageRuntimeDirectory(archive, first), legacyDirectory, "an existing archive runtime stays in place during the shared-cache migration");
-  rmSync(legacyDirectory, { recursive: true, force: true });
+  removeFixtureTree(legacyDirectory, root);
   const firstDir = portablePackageRuntimeDirectory(archive, first); const secondDir = portablePackageRuntimeDirectory(archive, second);
   assert.equal(firstDir, secondDir, "selections with no npm dependencies share the empty immutable runtime identity");
   await ensurePortableModePackageInstalled(archive, first);
+  assert.equal(isPortableNpmRuntimePath(firstDir), false, "ordinary production installation never registers experimental Node hooks");
+  assert.equal(portableNpmRuntimeIntegrityStats(firstDir), null);
   assert.ok(existsSync(join(firstDir, ".portable-install.json")));
+  assert.equal(JSON.parse(readFileSync(join(firstDir, ".portable-install.json"), "utf8")).version, 6, "an installed runtime persists its authenticated on-use index");
+  assert.ok(existsSync(join(firstDir, ".portable-integrity-index.json")));
   assert.deepEqual(JSON.parse(readFileSync(join(firstDir, ".portable-install.json"), "utf8")).dependencies, []);
   writeFileSync(join(firstDir, ".portable-install.json"), "not json");
   await ensurePortableModePackageInstalled(archive, first);
@@ -62,19 +76,30 @@ test("generic npm selections use isolated runtimes and repair tampered entry byt
     'fs.writeFileSync(path.join(process.cwd(), "package-lock.json"), JSON.stringify({ packages }));',
   ].join("\n"));
   process.env.npm_execpath = fakeNpm;
-  t.after(() => { if (previous.agent === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = previous.agent; if (previous.npm === undefined) delete process.env.npm_execpath; else process.env.npm_execpath = previous.npm; rmSync(root, { recursive: true, force: true }); });
-  const archive = {
-    packageContentHash: `sha256:${"a".repeat(64)}`,
+  t.after(() => { if (previous.agent === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = previous.agent; if (previous.npm === undefined) delete process.env.npm_execpath; else process.env.npm_execpath = previous.npm; removeFixtureTree(root, root); });
+  const archive = createPortableModePackage({
+    definition: {
+      version: 1, modePackId: "custom.npm-runtime-fixture", revision: 1, title: "Npm fixture", description: "Portable npm fixture",
+      category: "general", role: "general", runtimeMode: "general", provider: null, model: null, thinkingLevel: "medium",
+      externalKnowledgePolicy: "allow", courseRequired: false, tools: ["read"], components: [], systemPrompt: "Test portable npm runtime selection.", instructions: [],
+    },
+    frontend: null,
+    projectCapabilities: [],
+    targetPlatform: { os: process.platform, arch: process.arch },
+    externalDependencies: [],
     files: [],
     resources: [
-      { kind: "extension", id: "fixture.a", source: { type: "npm", package: "fixture-a", version: "1.0.0", integrity: "sha512-YQ==", entries: ["index.js"] } },
-      { kind: "extension", id: "fixture.b", source: { type: "npm", package: "fixture-b", version: "2.0.0", integrity: "sha512-Yg==", entries: ["index.js"] } },
+      { kind: "extension", id: "fixture.a", delivery: "system-instruction", contentHash: contentHash("fixture-a"), source: { type: "npm", package: "fixture-a", version: "1.0.0", integrity: "sha512-YQ==", entries: ["index.js"] } },
+      { kind: "extension", id: "fixture.b", delivery: "system-instruction", contentHash: contentHash("fixture-b"), source: { type: "npm", package: "fixture-b", version: "2.0.0", integrity: "sha512-Yg==", entries: ["index.js"] } },
     ],
-  };
+  });
   const first = { resources: [{ kind: "extension", id: "fixture.a", enabled: true }, { kind: "extension", id: "fixture.b", enabled: false }] };
   const second = { resources: [{ kind: "extension", id: "fixture.a", enabled: false }, { kind: "extension", id: "fixture.b", enabled: true }] };
   const firstDir = await ensurePortableModePackageInstalled(archive, first);
   const secondDir = await ensurePortableModePackageInstalled(archive, second);
+  assert.equal(isPortableNpmRuntimePath(join(firstDir, "node_modules", "fixture-a")), false, "a real npm production selection retains the SDK loader and installs no Node integrity hook");
+  assert.equal(portableNpmRuntimeIntegrityStats(firstDir), null);
+  assert.equal(portableNpmRuntimeIntegrityStats(secondDir), null);
   assert.notEqual(firstDir, secondDir, "optional selection has its own private runtime identity");
   assert.equal(readFileSync(join(firstDir, "node_modules", "fixture-a", "index.js"), "utf8"), "fixture-a@1.0.0");
   const installsBeforeMetadataTouch = readFileSync(join(root, "installs.log"), "utf8").trim().split("\n").length;
@@ -85,9 +110,9 @@ test("generic npm selections use isolated runtimes and repair tampered entry byt
   assert.equal(readFileSync(join(root, "installs.log"), "utf8").trim().split("\n").length, installsBeforeMetadataTouch, "metadata-only drift refreshes the marker without reinstalling identical bytes");
   writeFileSync(join(firstDir, "node_modules", "fixture-a", "src", "implementation.js"), "tampered");
   invalidatePortableRuntimeVerification(firstDir);
-  await ensurePortableModePackageInstalled(archive, first);
+  await ensurePortableModePackageInstalled(archive, first, { purpose: "verify" });
   assert.equal(readFileSync(join(firstDir, "node_modules", "fixture-a", "src", "implementation.js"), "utf8"), "fixture-a@1.0.0:implementation", "marker verification detects and repairs changed package implementation bytes");
-  rmSync(firstDir, { recursive: true, force: true });
+  removeFixtureTree(firstDir, root);
   const completedInstalls = readFileSync(join(root, "installs.log"), "utf8").trim().split("\n").length;
   const [concurrentFirst, concurrentSecond] = await Promise.all([
     ensurePortableModePackageInstalled(archive, first),
@@ -134,7 +159,7 @@ test("integrity accepts an internal npm .bin symlink and still detects changed t
     'for(const [name,version] of Object.entries(pkg.dependencies)){const dir=path.join(process.cwd(),"node_modules",name);fs.mkdirSync(dir,{recursive:true});fs.writeFileSync(path.join(dir,"package.json"),JSON.stringify({name,version}));fs.writeFileSync(path.join(dir,"index.js"),`${name}@${version}`);packages[`node_modules/${name}`]={integrity:"sha512-YQ=="};}',
     'fs.mkdirSync(path.join(process.cwd(),"node_modules",".bin"),{recursive:true});fs.symlinkSync("../fixture-link/index.js",path.join(process.cwd(),"node_modules",".bin","fixture-link"));fs.writeFileSync(path.join(process.cwd(),"package-lock.json"),JSON.stringify({packages}));',
   ].join("\n")); process.env.npm_execpath = fakeNpm;
-  t.after(() => { if (previous.agent === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = previous.agent; if (previous.npm === undefined) delete process.env.npm_execpath; else process.env.npm_execpath = previous.npm; rmSync(root, { recursive: true, force: true }); });
+  t.after(() => { if (previous.agent === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = previous.agent; if (previous.npm === undefined) delete process.env.npm_execpath; else process.env.npm_execpath = previous.npm; removeFixtureTree(root, root); });
   const archive = { packageContentHash: `sha256:${"d".repeat(64)}`, files: [], resources: [{ kind: "extension", id: "fixture.link", source: { type: "npm", package: "fixture-link", version: "1.0.0", integrity: "sha512-YQ==", entries: ["index.js"] } }] };
   const selection = { resources: [{ kind: "extension", id: "fixture.link", enabled: true }] };
   const target = await ensurePortableModePackageInstalled(archive, selection);
@@ -144,6 +169,6 @@ test("integrity accepts an internal npm .bin symlink and still detects changed t
   assert.equal(readFileSync(join(root, "installs.log"), "utf8").trim().split("\n").length, 1, "a published .bin symlink runtime remains valid on a warm activation");
   writeFileSync(join(target, "node_modules", "fixture-link", "index.js"), "tampered");
   invalidatePortableRuntimeVerification(target);
-  await ensurePortableModePackageInstalled(archive, selection);
+  await ensurePortableModePackageInstalled(archive, selection, { purpose: "verify" });
   assert.equal(readFileSync(join(target, "node_modules", "fixture-link", "index.js"), "utf8"), "fixture-link@1.0.0");
 });

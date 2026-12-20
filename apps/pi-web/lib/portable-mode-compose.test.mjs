@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -12,11 +13,11 @@ test("a Skill from Coding becomes an immediately usable independent mode package
   const previous = { PI_CODING_AGENT_DIR: process.env.PI_CODING_AGENT_DIR, PI_MODE_PACK_STORE_PATH: process.env.PI_MODE_PACK_STORE_PATH };
   process.env.PI_CODING_AGENT_DIR = join(root, "agent");
   process.env.PI_MODE_PACK_STORE_PATH = join(root, "mode-packs.json");
-  t.after(() => {
+  t.after(async () => {
     for (const [key, value] of Object.entries(previous)) {
       if (value === undefined) delete process.env[key]; else process.env[key] = value;
     }
-    rmSync(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
   const jiti = createJiti(import.meta.url, { tsconfigPaths: true });
   const { composePortableModePackage } = await jiti.import("./portable-mode-pack-service.ts");
@@ -63,9 +64,9 @@ test("Course Builder and Study profiles edit their current portable module in pl
   const previous = { PI_CODING_AGENT_DIR: process.env.PI_CODING_AGENT_DIR, PI_MODE_PACK_STORE_PATH: process.env.PI_MODE_PACK_STORE_PATH };
   process.env.PI_CODING_AGENT_DIR = join(root, "agent");
   process.env.PI_MODE_PACK_STORE_PATH = join(root, "mode-packs.json");
-  t.after(() => {
+  t.after(async () => {
     for (const [key, value] of Object.entries(previous)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
-    rmSync(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
   const jiti = createJiti(import.meta.url, { tsconfigPaths: true });
   const { composePortableModePackage } = await jiti.import("./portable-mode-pack-service.ts");

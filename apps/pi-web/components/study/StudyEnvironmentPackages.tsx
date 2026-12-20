@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { StudyEnvironmentPackageOperation, StudyEnvironmentPackagePlan } from "@/lib/study-environment-service";
 import styles from "@/app/study/Study.module.css";
 
@@ -43,12 +43,12 @@ export function StudyEnvironmentPackages(props: StudyEnvironmentPackagesProps) {
 	const [notice, setNotice] = useState("");
 	const installRequestId = useRef<string | null>(null);
 
-	const fetchState = async (signal?: AbortSignal) => {
+	const fetchState = useCallback(async (signal?: AbortSignal) => {
 		const response = await fetch(`/api/study-research/environment?sessionId=${encodeURIComponent(props.sessionId)}`, { cache: "no-store", signal });
 		const value = await response.json() as EnvironmentState & { error?: string };
 		if (!response.ok) throw new Error(value.error || "Unable to load package state");
 		setState(value);
-	};
+	}, [props.sessionId]);
 
 	useEffect(() => {
 		const abort = new AbortController();
@@ -60,7 +60,7 @@ export function StudyEnvironmentPackages(props: StudyEnvironmentPackagesProps) {
 		};
 		void poll();
 		return () => { abort.abort(); if (timer) clearTimeout(timer); };
-	}, [props.sessionId]);
+	}, [fetchState]);
 
 	const plans = state?.plans ?? [];
 	const selectedPlan = plans.find((plan) => plan.planId === selectedPlanId) ?? plans[0] ?? null;

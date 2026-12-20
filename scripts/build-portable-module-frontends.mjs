@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
 import { build } from "esbuild";
@@ -80,15 +80,20 @@ ${script}`;
   }
   return files;
 }
-function assertGeneratedDirectory(path) {
+function assertGeneratedDirectory(path, outputRoot = destination) {
   const resolved = resolve(path);
-  if (!resolved.startsWith(`${resolve(destination)}${sep}`)) throw new Error(`Generated frontend path escaped its output root: ${resolved}`);
+  if (!resolved.startsWith(`${resolve(outputRoot)}${sep}`)) throw new Error(`Generated frontend path escaped its output root: ${resolved}`);
+  for (let cursor = resolved; cursor !== dirname(cursor); cursor = dirname(cursor)) {
+    try { if (lstatSync(cursor).isSymbolicLink()) throw new Error(`Linked frontend output path: ${cursor}`); }
+    catch (error) { if (error.code !== "ENOENT") throw error; }
+  }
   return resolved;
 }
 
-async function buildModule(definition) {
-  const target = assertGeneratedDirectory(join(destination, definition.id));
-  const staging = assertGeneratedDirectory(`${target}.${process.pid}.building`);
+export async function buildModule(definition, outputRoot = destination) {
+  const checked = (path) => assertGeneratedDirectory(path, outputRoot);
+  const target = checked(join(outputRoot, definition.id));
+  const staging = checked(`${target}.${process.pid}.building`);
   if (existsSync(staging)) throw new Error(`Stale frontend staging directory: ${staging}`);
   mkdirSync(staging, { recursive: true });
   try {
@@ -171,18 +176,27 @@ async function buildModule(definition) {
     }
     const manifest = { format: "pi-own-portable-frontend/v1", moduleId: definition.id, entries, assets };
     writeFileSync(join(staging, "frontend-manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);
-    if (existsSync(target)) rmSync(assertGeneratedDirectory(target), { recursive: true, force: true });
+    if (existsSync(target)) rmSync(checked(target), { recursive: true, force: true });
     mkdirSync(dirname(target), { recursive: true });
     // The runtime output is a reproducible build artifact and is never edited in place.
     renameSync(staging, target);
     return manifest;
   } catch (error) {
-    if (existsSync(staging)) rmSync(assertGeneratedDirectory(staging), { recursive: true, force: true });
+    if (existsSync(staging)) rmSync(checked(staging), { recursive: true, force: true });
     throw error;
   }
 }
 
-for (const definition of definitions) {
-  const manifest = await buildModule(definition);
-  process.stdout.write(`${definition.id}: ${manifest.assets.length} assets, ${manifest.assets.reduce((total, asset) => total + asset.bytes, 0)} bytes\n`);
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const args = process.argv.slice(2);
+  if (args.length && (args.length !== 2 || args[0] !== "--output-root")) throw new Error("Usage: build-portable-module-frontends.mjs [--output-root .artifacts/<isolated-directory>]");
+  const outputRoot = args.length ? resolve(args[1]) : destination;
+  if (args.length) {
+    const local = relative(join(repository, ".artifacts"), outputRoot);
+    if (!local || isAbsolute(local) || local === ".." || local.startsWith(`..${sep}`)) throw new Error("Isolated frontend output must be a dedicated directory beneath .artifacts");
+  }
+  for (const definition of definitions.filter((item) => !process.env.PI_PREPARE_MODE_MODULES || process.env.PI_PREPARE_MODE_MODULES === "all" || process.env.PI_PREPARE_MODE_MODULES.split(",").includes(item.id))) {
+    const manifest = await buildModule(definition, outputRoot);
+    process.stdout.write(`${definition.id}: ${manifest.assets.length} assets, ${manifest.assets.reduce((total, asset) => total + asset.bytes, 0)} bytes\n`);
+  }
 }

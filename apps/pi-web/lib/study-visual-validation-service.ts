@@ -21,11 +21,13 @@ type PublicVisualValidationRun = Omit<VisualValidationExecutionView, "sessionId"
 
 function publicSpecification(value: VisualValidationSpecificationRecord): PublicVisualValidationSpecification {
 	const { sessionId: _sessionId, contentHash: _contentHash, ...record } = value;
+	void _sessionId; void _contentHash;
 	return record;
 }
 
 function publicRun(value: VisualValidationExecutionView): PublicVisualValidationRun {
 	const { sessionId: _sessionId, contentHash: _contentHash, outputKey: _outputKey, ...record } = value;
+	void _sessionId; void _contentHash; void _outputKey;
 	return record;
 }
 

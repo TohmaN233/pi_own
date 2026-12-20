@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, rm, rmdir, unlink } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, rmdir, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -24,7 +24,6 @@ function registerRpcTestCleanup(t, directory, savedEnvironment, sessions) {
   t.after(async () => {
     const errors = [];
     for (const session of sessions) {
-      if (!session.isAlive()) continue;
       try { await session.shutdown(); } catch (error) { errors.push(error); }
     }
     try { globalThis.__piLearningHarness?.close(); } catch (error) { errors.push(error); }
@@ -32,7 +31,7 @@ function registerRpcTestCleanup(t, directory, savedEnvironment, sessions) {
     for (const [key, value] of Object.entries(savedEnvironment)) {
       if (value === undefined) delete process.env[key]; else process.env[key] = value;
     }
-    try { await rm(directory, { recursive: true, force: true }); } catch (error) { errors.push(error); }
+    try { await rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch (error) { errors.push(error); }
     if (errors.length) throw new AggregateError(errors, "RPC test cleanup failed");
   });
 }
@@ -94,6 +93,9 @@ test("startRpcSession keeps the grounded tool course-bound until a profile is co
     await ordinary.session.shutdown();
 });
 
+const memoryTools = ["memory_write", "scratchpad", "memory_read", "memory_forget", "memory_restore", "memory_search", "memory_status", "recall"];
+const profileTools = (session, expected) => assert.deepEqual(session.inner.getActiveToolNames().toSorted(), [...expected, ...memoryTools].toSorted());
+
 test("warm profile switch rebuilds one bound Pi session with a strict snapshot allowlist", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "pi-web-rpc-profile-switch-"));
   const savedEnvironment = { PI_CODING_AGENT_DIR: process.env.PI_CODING_AGENT_DIR, PI_LEARNING_HARNESS_DIR: process.env.PI_LEARNING_HARNESS_DIR };
@@ -110,18 +112,18 @@ test("warm profile switch rebuilds one bound Pi session with a strict snapshot a
     sessions.push(started.session);
     const bound = bindHarnessCourse(started.session.inner.sessionManager, course.courseVersionId);
     started.session.activateHarnessProfile(bound.snapshot);
-    assert.deepEqual(started.session.inner.getActiveToolNames(), ["submit_grounded_answer", "subagent", "bg_wait", "subagent_supervisor", "ask_user", "codemode"]);
+    profileTools(started.session, ["submit_grounded_answer", "subagent", "bg_wait", "subagent_supervisor", "contact_supervisor", "harness_evolution", "subagent_launch", "ask_user", "codemode"]);
     assertNativeSubagentProtocol(started.session);
     await started.session.send({ type: "reload" });
-    assert.deepEqual(started.session.inner.getActiveToolNames(), ["submit_grounded_answer", "subagent", "bg_wait", "subagent_supervisor", "ask_user", "codemode"]);
+    profileTools(started.session, ["submit_grounded_answer", "subagent", "bg_wait", "subagent_supervisor", "contact_supervisor", "harness_evolution", "subagent_launch", "ask_user", "codemode"]);
     const subagentSettingsPath = join(process.env.PI_CODING_AGENT_DIR, "agents", "settings.json");
     writeBuiltInSubagentsEnabled(false, subagentSettingsPath);
     await started.session.send({ type: "reload" });
     assertNativeSubagentProtocol(started.session, false);
-    assert.deepEqual(started.session.inner.getActiveToolNames(), ["submit_grounded_answer", "ask_user", "codemode"]);
+    profileTools(started.session, ["submit_grounded_answer", "harness_evolution", "ask_user", "codemode"]);
     writeBuiltInSubagentsEnabled(true, subagentSettingsPath);
     await started.session.send({ type: "reload" });
-    assert.deepEqual(started.session.inner.getActiveToolNames(), ["submit_grounded_answer", "subagent", "bg_wait", "subagent_supervisor", "ask_user", "codemode"]);
+    profileTools(started.session, ["submit_grounded_answer", "subagent", "bg_wait", "subagent_supervisor", "contact_supervisor", "harness_evolution", "subagent_launch", "ask_user", "codemode"]);
     assertNativeSubagentProtocol(started.session);
 		materializeSessionJsonl(started.session.inner.sessionManager);
     const sessionId = started.realSessionId;
@@ -149,7 +151,7 @@ test("warm profile switch rebuilds one bound Pi session with a strict snapshot a
     assert.equal(switched.sessionId, sessionId);
     sessions.push(switched);
     assert.equal(switched.sessionFile, sessionFile);
-    assert.deepEqual(switched.inner.getActiveToolNames(), ["ask_user", "caw", "codemode"]);
+    profileTools(switched, ["ask_user", "caw", "codemode"]);
     assertNativeSubagentProtocol(switched, false);
     assert.equal(harness.findCurrentSession(sessionId)?.snapshot.profileId, "practice");
     assert.equal(harness.findCurrentSession(sessionId)?.binding.revision, 2);
@@ -292,7 +294,7 @@ test("reopening a journal-ahead profile uses the reconciled snapshot allowlist i
     sessions.push(started.session);
     harness = getLearningHarness();
     assert.equal(harness.findCurrentSession(sessionId)?.snapshot.profileId, "practice");
-    assert.deepEqual(started.session.inner.getActiveToolNames(), ["ask_user", "caw", "codemode"]);
+    profileTools(started.session, ["ask_user", "caw", "codemode"]);
     assertNativeSubagentProtocol(started.session, false);
 
     const learn = harness.prepareProfileTransition({
@@ -306,7 +308,7 @@ test("reopening a journal-ahead profile uses the reconciled snapshot allowlist i
     started = await startRpcSession(sessionId, sessionFile, undefined);
     sessions.push(started.session);
     assert.equal(getLearningHarness().findCurrentSession(sessionId)?.snapshot.profileId, "student-learn");
-    assert.deepEqual(started.session.inner.getActiveToolNames(), ["submit_grounded_answer", "ask_user", "caw", "codemode"]);
+    profileTools(started.session, ["submit_grounded_answer", "ask_user", "caw", "codemode"]);
     assertNativeSubagentProtocol(started.session, false);
     await started.session.shutdown();
 });
@@ -362,8 +364,8 @@ test("RPC session startup resolves and passes the SDK-native enabled model scope
   assert.ok(resolveIndex >= 0);
   assert.ok(createIndex > resolveIndex);
   assert.match(startupSource, /selectInitialModelScope\(/);
-  assert.match(startupSource, /scopedModels: initial\.scopedModels/);
-  assert.match(startupSource, /model: initial\.model/);
+  assert.match(startupSource, /scopedModels: \[\.\.\.scope\.scopedModels\]/);
+  assert.match(startupSource, /model: startupModel/);
   assert.match(startupSource, /thinkingLevel: initial\.thinkingLevel/);
 });
 
@@ -373,10 +375,12 @@ test("RPC session startup treats only sessions with messages as continuing", asy
 
   assert.match(
     startupSource,
-    /const hasExistingMessages = sessionManager\.getBranch\(\)\.some\(\(entry\) => entry\.type === "message"\)/,
+    /const hasExistingMessages = branch\.some\(\(entry\) => entry\.type === "message" && entry\.message\.role !== "system"\)/,
   );
   assert.match(startupSource, /const initial = harnessSnapshot \? selectInitialModelScope/);
   assert.match(startupSource, /\}\) : hasExistingMessages/);
+  assert.match(startupSource, /getLatestModelChange\(branch as unknown as SessionEntry\[\]\)/);
+  assert.match(startupSource, /model: startupModel/);
   assert.doesNotMatch(startupSource, /const initial = sessionFile/);
   assert.match(startupSource, /defaultModel: sessionManager\.buildSessionContext\(\)\.model/);
 });
@@ -411,6 +415,7 @@ test("RPC wrapper avoids per-chunk idle maintenance", async () => {
 test("normal session teardown paths use graceful extension shutdown", async () => {
   const source = await readFile(new URL("./rpc-manager-base.ts", import.meta.url), "utf8");
   const deleteRouteSource = await readFile(new URL("../app/api/sessions/[id]/route.ts", import.meta.url), "utf8");
+  const deleteServiceSource = await readFile(new URL("./session-delete.ts", import.meta.url), "utf8");
   const trustRouteSource = await readFile(new URL("../app/api/project-trust/route.ts", import.meta.url), "utf8");
   const idleSource = source.slice(
     source.indexOf("  private resetIdleTimer"),
@@ -429,11 +434,12 @@ test("normal session teardown paths use graceful extension shutdown", async () =
     source.indexOf("  async send("),
   );
 
-  assert.match(idleSource, /this\.shutdown\(\)/);
+  assert.match(idleSource, /this\.shutdown\(\{ reason: "reload" \}\)/);
   assert.match(replacementShutdownSource, /await this\.shutdown\(\)/);
   assert.match(forkSource, /shutdownAfterSessionReplacement\("fork"\)/);
   assert.match(cloneSource, /shutdownAfterSessionReplacement\("clone"\)/);
-  assert.match(deleteRouteSource, /await getRpcSession\(id\)\?\.shutdown\(\)/);
+  assert.match(deleteRouteSource, /await deleteSessions\(\[id\]\)/);
+  assert.match(deleteServiceSource, /await getRpcSession\(deletedId\)\?\.shutdown\(\)/);
   assert.match(trustRouteSource, /await destroyRpcSessionsForCwd\(result\.cwd\)/);
 });
 
@@ -547,6 +553,246 @@ test("root fork materializes an empty child JSONL linked to its exact parent", a
   }
 });
 
+test("fork_branch copies the selected assistant entry without replacing the source session", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pi-web-quoted-branch-"));
+  const sessionDir = join(root, "sessions");
+  await mkdir(sessionDir);
+  const manager = SessionManager.create(root, sessionDir);
+  manager.appendMessage({ role: "user", content: "source prompt", timestamp: Date.now() });
+  manager.appendMessage({
+    role: "assistant",
+    content: [{ type: "text", text: "selected response" }],
+    api: "test",
+    provider: "test",
+    model: "test",
+    usage: {
+      input: 1,
+      output: 1,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 2,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    },
+    stopReason: "stop",
+    timestamp: Date.now(),
+  });
+  const selectedEntryId = manager.getLeafId();
+  const sourceFile = manager.getSessionFile();
+  let forkedFile;
+  let disposed = false;
+  const wrapper = new AgentSessionWrapper({
+    sessionId: manager.getSessionId(),
+    sessionFile: sourceFile,
+    sessionManager: manager,
+    isStreaming: false,
+    isCompacting: false,
+    isBashRunning: false,
+    extensionRunner: {},
+    agent: { state: {} },
+    dispose() { disposed = true; },
+  });
+
+  try {
+    const result = await wrapper.send({ type: "fork_branch", entryId: selectedEntryId });
+    const sessions = await SessionManager.list(root, sessionDir);
+    const forkedInfo = sessions.find((session) => session.id === result.newSessionId);
+    assert.ok(forkedInfo);
+    forkedFile = forkedInfo.path;
+    assert.equal(SessionManager.open(forkedFile, sessionDir).getLeafId(), selectedEntryId);
+    assert.equal(manager.getLeafId(), selectedEntryId);
+    assert.equal(disposed, false);
+  } finally {
+    wrapper.destroy();
+    if (forkedFile) await unlink(forkedFile);
+    if (sourceFile) await unlink(sourceFile);
+    await rmdir(sessionDir);
+    await rmdir(root);
+  }
+});
+
+test("fork before the first message persists a reopenable message-free child session", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pi-web-root-fork-"));
+  const sessionDir = join(root, "sessions");
+  await mkdir(sessionDir);
+  const manager = SessionManager.create(root, sessionDir);
+  const settingsEntryId = manager.appendModelChange("test", "test-model");
+  const firstEntryId = manager.appendMessage({ role: "user", content: "source prompt", timestamp: Date.now() });
+  manager.appendMessage({
+    role: "assistant",
+    content: [{ type: "text", text: "source response" }],
+    api: "test",
+    provider: "test",
+    model: "test",
+    usage: {
+      input: 1,
+      output: 1,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 2,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    },
+    stopReason: "stop",
+    timestamp: Date.now(),
+  });
+  const sourceFile = manager.getSessionFile();
+  let forkedFile;
+  const wrapper = new AgentSessionWrapper({
+    sessionId: manager.getSessionId(),
+    sessionFile: sourceFile,
+    sessionManager: manager,
+    isStreaming: false,
+    isCompacting: false,
+    isBashRunning: false,
+    extensionRunner: { emit: async () => {} },
+    agent: { state: {} },
+    dispose() {},
+  });
+
+  try {
+    const result = await wrapper.send({ type: "fork", entryId: firstEntryId });
+    const sessions = await SessionManager.list(root, sessionDir);
+    const forkedInfo = sessions.find((session) => session.id === result.newSessionId);
+    assert.ok(forkedInfo);
+    forkedFile = forkedInfo.path;
+
+    const forked = SessionManager.open(forkedFile, sessionDir);
+    assert.equal(forked.getHeader().parentSession, sourceFile);
+    assert.equal(forked.getLeafId(), settingsEntryId);
+    assert.deepEqual(forked.getEntries(), [manager.getEntry(settingsEntryId)]);
+  } finally {
+    wrapper.destroy();
+    if (forkedFile) await unlink(forkedFile);
+    if (sourceFile) await unlink(sourceFile);
+    await rmdir(sessionDir);
+    await rmdir(root);
+  }
+});
+
+function assistantFixture(text) {
+  return {
+    role: "assistant",
+    content: [{ type: "text", text }],
+    api: "test",
+    provider: "test",
+    model: "test",
+    usage: {
+      input: 1,
+      output: 1,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 2,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    },
+    stopReason: "stop",
+    timestamp: Date.now(),
+  };
+}
+
+test("fork and fork_branch copy finished entries while the source keeps running", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pi-web-running-fork-"));
+  const sessionDir = join(root, "sessions");
+  await mkdir(sessionDir);
+  const manager = SessionManager.create(root, sessionDir);
+  const firstUserId = manager.appendMessage({ role: "user", content: "first prompt", timestamp: Date.now() });
+  const firstAssistantId = manager.appendMessage(assistantFixture("first response"));
+  // The turn the agent is still running: its user message is already on disk.
+  const runningUserId = manager.appendMessage({ role: "user", content: "running prompt", timestamp: Date.now() });
+  const sourceFile = manager.getSessionFile();
+  const sourceBefore = await readFile(sourceFile, "utf8");
+  const forkedFiles = [];
+  let disposed = false;
+  let shutdownEvents = 0;
+  const wrapper = new AgentSessionWrapper({
+    sessionId: manager.getSessionId(),
+    sessionFile: sourceFile,
+    sessionManager: manager,
+    isStreaming: true,
+    isCompacting: false,
+    isBashRunning: false,
+    extensionRunner: { emit: async () => { shutdownEvents += 1; } },
+    agent: { state: {} },
+    dispose() { disposed = true; },
+  });
+
+  try {
+    const forked = await wrapper.send({ type: "fork", entryId: runningUserId });
+    const branched = await wrapper.send({ type: "fork_branch", entryId: firstAssistantId });
+    const sessions = await SessionManager.list(root, sessionDir);
+    for (const result of [forked, branched]) {
+      const info = sessions.find((session) => session.id === result.newSessionId);
+      assert.ok(info);
+      forkedFiles.push(info.path);
+      const child = SessionManager.open(info.path, sessionDir);
+      assert.equal(child.getHeader().parentSession, sourceFile);
+      assert.equal(child.getLeafId(), firstAssistantId);
+      assert.deepEqual(child.getEntries().map((entry) => entry.id), [firstUserId, firstAssistantId]);
+    }
+
+    assert.equal(wrapper.isAlive(), true);
+    assert.equal(disposed, false);
+    assert.equal(shutdownEvents, 0);
+    assert.equal(manager.getLeafId(), runningUserId);
+    assert.equal(await readFile(sourceFile, "utf8"), sourceBefore);
+  } finally {
+    wrapper.destroy();
+    for (const file of forkedFiles) await unlink(file);
+    await unlink(sourceFile);
+    await rmdir(sessionDir);
+    await rmdir(root);
+  }
+});
+
+test("fork refuses a running shell command and a source not yet written to disk", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pi-web-unsaved-fork-"));
+  const sessionDir = join(root, "sessions");
+  await mkdir(sessionDir);
+  const manager = SessionManager.create(root, sessionDir);
+  manager.appendModelChange("test", "test-model");
+  // pi 0.99 writes the file at the first user message. Remove it to exercise
+  // the missing-on-disk error without relying on the old flush behavior.
+  const userId = manager.appendMessage({ role: "user", content: "first prompt", timestamp: Date.now() });
+  const sourceFile = manager.getSessionFile();
+  await unlink(sourceFile);
+  const inner = {
+    sessionId: manager.getSessionId(),
+    sessionFile: manager.getSessionFile(),
+    sessionManager: manager,
+    isStreaming: true,
+    isCompacting: false,
+    isBashRunning: true,
+    extensionRunner: {},
+    agent: { state: {} },
+    dispose() {},
+  };
+  const wrapper = new AgentSessionWrapper(inner);
+
+  try {
+    await assert.rejects(
+      wrapper.send({ type: "fork", entryId: userId }),
+      /Cannot fork while a shell command is running/,
+    );
+    await assert.rejects(
+      wrapper.send({ type: "fork_branch", entryId: userId }),
+      /Cannot fork while a shell command is running/,
+    );
+
+    inner.isBashRunning = false;
+    await assert.rejects(
+      wrapper.send({ type: "fork", entryId: userId }),
+      /has not been saved yet/,
+    );
+    await assert.rejects(
+      wrapper.send({ type: "fork_branch", entryId: userId }),
+      /has not been saved yet/,
+    );
+    assert.equal(wrapper.isAlive(), true);
+    assert.deepEqual(await readdir(sessionDir), []);
+  } finally {
+    wrapper.destroy();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("session replacement rejects active work and clone writes one reopenable child", async () => {
   const root = await mkdtemp(join(tmpdir(), "pi-web-clone-"));
   const sessionDir = join(root, "sessions");
@@ -625,8 +871,8 @@ test("session replacement rejects active work and clone writes one reopenable ch
 
     await wrapper.send({ type: "prompt", message: "keep this run active" });
     await assert.rejects(
-      wrapper.send({ type: "fork", entryId: manager.getLeafId() }),
-      /Cannot fork while the session is running/,
+      wrapper.send({ type: "clone", leafId: cloneLeafId }),
+      /Cannot clone while the session is running/,
     );
     assert.ok(finishPrompt);
     finishPrompt();
@@ -730,7 +976,7 @@ test("new-session route applies model scope during construction instead of follo
   assert.doesNotMatch(source, /session\.send\(\{ type: "set_thinking_level"/);
   assert.match(source, /model: state\.model/);
   assert.match(source, /thinkingLevel: state\.thinkingLevel/);
-  assert.match(source, /const courseVersionId = harnessCourseVersionId \?\? selectedCourseVersion\(req\)/);
+  assert.match(source, /const courseVersionId = modePackId \? null : harnessCourseVersionId \?\? selectedCourseVersion\(req\)/);
   assert.match(source, /harnessCourseVersionId: courseVersionId/);
 });
 
@@ -746,23 +992,30 @@ test("prompt routes mark only preflight failures as rejected", async () => {
   }
 });
 
-test("the wrapper reapplies an exact prompt after SDK preflight", async () => {
+test("exact prompts use before_agent_start instead of mutating SDK prompt state", async () => {
   const source = await readFile(new URL("./rpc-manager-base.ts", import.meta.url), "utf8");
+  const startupSource = source.slice(source.indexOf("export async function startRpcSession"));
   const promptSource = source.slice(
     source.indexOf('case "prompt"'),
     source.indexOf('case "abort"'),
   );
 
-  assert.match(promptSource, /preflightResult: \(disposition\) => \{[\s\S]*?disposition === "started"[\s\S]*?this\.applyExactSystemPrompt\(\);[\s\S]*?acceptPreflight\(disposition\)/);
+  assert.doesNotMatch(source, /state\.systemPrompt =/);
+  assert.doesNotMatch(source, /prepareNextTurnWithContext/);
+  assert.match(startupSource, /createExactSystemPromptExtension\(exactSystemPromptRef\)/);
+  assert.match(startupSource, /exactSystemPromptRef\.current = exactSystemPrompt;/);
+  assert.match(promptSource, /acceptPreflight\(disposition\)/);
   assert.doesNotMatch(promptSource, /requestedToolNames/);
 });
 
-test("RPC session startup persists explicit preferences without replaying setters", async () => {
+test("RPC session startup never writes the global model defaults", async () => {
   const source = await readFile(new URL("./rpc-manager-base.ts", import.meta.url), "utf8");
   const startupSource = source.slice(source.indexOf("export async function startRpcSession"));
 
-  assert.match(startupSource, /persistExplicitStartupPreferences\(/);
-  assert.match(startupSource, /modelDefaultChanged\) invalidateModelsCache\(\)/);
+  // A model picked for one chat is session-scoped, as in the TUI. Saving a
+  // default is its own request (PUT /api/models/default).
+  assert.doesNotMatch(startupSource, /setDefaultModelAndProvider\(|setDefaultThinkingLevel\(/);
+  assert.doesNotMatch(source, /startup-preferences/);
 });
 
 test("custom extension UI receives the fixed headless terminal facade", async () => {
@@ -784,7 +1037,7 @@ test("reloading a session invalidates the models cache", async () => {
   );
 
   assert.match(reloadSource, /await this\.inner\.reload\(\)/);
-  assert.match(reloadSource, /this\.applyExactSystemPrompt\(\);\s*invalidateModelsCache\(\)/);
+  assert.match(reloadSource, /await this\.inner\.reload\(\);[\s\S]*?invalidateModelsCache\(\)/);
 });
 
 test("normal sessions restore persisted tool selections before loading resources", async () => {
@@ -796,7 +1049,8 @@ test("normal sessions restore persisted tool selections before loading resources
   );
 
   assert.match(startupSource, /readSessionToolSelection\(sessionManager\.getEntries\(\)/);
-  assert.match(startupSource, /const selectedToolNames = subagentResources\?\.tools \?\? persistedToolNames \?\? requestedToolNames/);
+  assert.match(startupSource, /const pinnedToolNames = subagentResources\?\.tools \?\? persistedToolNames \?\? requestedToolNames/);
+  assert.match(startupSource, /const selectedToolNames = sideChatTools[\s\S]*?: pinnedToolNames/);
   assert.match(startupSource, /appendSessionToolSelection\(sessionManager, requestedToolNames\)/);
   assert.ok(startupSource.indexOf("const chatOnly") < startupSource.indexOf("createAgentSessionServices("));
   assert.match(startupSource, /\.\.\.CHAT_ONLY_RESOURCE_LOADER_OPTIONS/);

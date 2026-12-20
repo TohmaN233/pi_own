@@ -27,7 +27,7 @@
         "./*"
       ]
     },
-    "target": "ES2017"
+    "target": "ES2024"
   },
   "include": [
     "next-env.d.ts",
@@ -37,6 +37,12 @@
     ".next/dev/types/**/*.ts"
   ],
   "exclude": [
-    "node_modules"
+    "node_modules",
+    "demo",
+    "runtime",
+    ".pi",
+    "outputs",
+    ".tmp-*",
+    ".artifacts"
   ]
 }

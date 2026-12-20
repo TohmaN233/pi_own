@@ -68,6 +68,19 @@ export async function getSessionModeSettings(sessionId: string) {
       loadedSkillIds = [...new Set([...native, ...embedded])];
     }
   }
+  const skillResources = inventory.resources.filter(resource => resource.kind === "skill" && (!learner || resource.source === "pi-own-mode-pack"));
+  const rankSkill = (resource: typeof skillResources[number]) => {
+    const descriptor = snapshot?.resources.find(item => item.kind === "skill" && item.id === resource.id);
+    return descriptor?.required ? 3 : descriptor?.enabled ? 2 : resource.id.startsWith("local.skill.") ? 1 : 0;
+  };
+  // A domain-specific logical ID and a shared ID can address the same file.
+  // Show the active binding first and present one checkbox per physical Skill.
+  const byPath = new Map<string, typeof skillResources[number]>();
+  for (const resource of skillResources) {
+    const key = resource.paths[0]?.replaceAll("\\", "/").toLocaleLowerCase("en-US") ?? `id:${resource.id}`;
+    const existing = byPath.get(key);
+    if (!existing || rankSkill(resource) > rankSkill(existing)) byPath.set(key, resource);
+  }
   return {
     sessionId, cwd, kind: learner ? "learning" as const : "generic" as const,
     modePackId: snapshot?.profileId ?? null, snapshotId: snapshot?.resourceSnapshotId ?? null,
@@ -76,7 +89,7 @@ export async function getSessionModeSettings(sessionId: string) {
     skillDirectory: localModeSkillsDirectory(),
     tools,
     ...(snapshot ? getModeWorkflowSettings(sessionId, snapshot, workflowCatalog) : { workflows: [], workflowScope: null }),
-    skills: inventory.resources.filter((resource) => resource.kind === "skill" && (!learner || resource.source === "pi-own-mode-pack")).map((resource) => {
+    skills: [...byPath.values()].map((resource) => {
       const descriptor = snapshot?.resources.find((item) => item.kind === "skill" && item.id === resource.id);
       return { id: resource.id, name: resource.title, filePath: resource.paths[0], required: descriptor?.required ?? false, enabled: descriptor?.enabled ?? false, loaded: loadedSkillIds.includes(resource.id), contentHash: resource.contentHash };
     }),

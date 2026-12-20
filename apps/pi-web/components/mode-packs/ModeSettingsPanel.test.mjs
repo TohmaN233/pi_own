@@ -70,3 +70,4 @@ test('concurrent Workbench preference update keeps the editing revision and repo
   assert.ok(nodes(tree).some(node=>node.props?.role==='alert'&&nodes(node).some(child=>Array.isArray(child.props?.children)&&child.props.children.includes('Workflow settings revision conflict; reload before saving'))));
   assert.equal(button(tree,'保存 Workflow 组合').props.disabled,false);
 });
+

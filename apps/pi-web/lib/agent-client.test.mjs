@@ -52,6 +52,44 @@ test("agent command HTTP rejections are distinguishable from transport failures"
   );
 });
 
+test("a prompt refused for a missing folder carries the folder (#1422)", async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+  const { cwdMissingError, cwdMissingBody, missingCwdFromBody } = await jiti.import("./missing-cwd.ts");
+  const refusal = cwdMissingError("/old/app");
+  assert.equal(refusal.message, "Directory does not exist: /old/app");
+  // The route reads the thrown error by its fields, never its class.
+  assert.equal(missingCwdFromBody(refusal), "/old/app");
+  assert.equal(missingCwdFromBody(new Error("Directory does not exist: /old/app")), null);
+  // The body the route answers with: the typed fields beside prompt_rejected.
+  globalThis.fetch = async () => Response.json(
+    { ...cwdMissingBody(refusal.cwd), code: "prompt_rejected", accepted: false },
+    { status: 500 },
+  );
+  await assert.rejects(
+    sendAgentCommand("session-id", { type: "prompt", message: "hello" }),
+    (error) => {
+      assert.equal(error.missingCwd, "/old/app");
+      assert.equal(isPromptRejectedError(error), true);
+      return true;
+    },
+  );
+
+  // Any other refusal names no folder, even with a cwd field or the same text.
+  globalThis.fetch = async () => Response.json(
+    { error: "Directory does not exist: /old/app", cwd: "/old/app", code: "prompt_rejected", accepted: false },
+    { status: 500 },
+  );
+  await assert.rejects(
+    sendAgentCommand("session-id", { type: "prompt", message: "hello" }),
+    (error) => error.missingCwd === undefined,
+  );
+  assert.equal(missingCwdFromBody({ reason: "cwd-missing", cwd: "" }), null);
+  assert.equal(missingCwdFromBody(null), null);
+});
+
 test("only an explicit negative prompt acknowledgement is definitive", () => {
   assert.equal(
     isPromptRejectedError(new AgentCommandError("proxy failure", 502)),
@@ -61,4 +99,48 @@ test("only an explicit negative prompt acknowledgement is definitive", () => {
     isPromptRejectedError(new AgentCommandError("generic API failure", 500, "internal_error", false)),
     false,
   );
+});
+
+test("a malformed 2xx acknowledgement is an observable unknown outcome", async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  for (const payload of ["", "<html>proxy</html>", "null", "[]", "{}", '{"success":false}', '{"success":"true"}', '{"data":1}',
+    '{"success":true}', '{"success":true,"data":null,"error":42}',
+    '{"success":true,"error":"denied","code":"prompt_rejected","accepted":false}',
+    '{"success":true,"data":null,"code":"prompt_rejected","accepted":false}',
+  ]) {
+    globalThis.fetch = async () => new Response(payload, { status: 200 });
+    await assert.rejects(sendAgentCommand("s", { type: "prompt", message: "once" }), (error) => {
+      assert.equal(error instanceof AgentCommandError, true);
+      assert.equal(error.code, "agent_protocol_error");
+      assert.equal(error.accepted, undefined);
+      assert.equal(isPromptRejectedError(error), false);
+      return true;
+    }, payload);
+  }
+  globalThis.fetch = async () => Response.json({ success: true, data: null });
+  assert.equal(await sendAgentCommand("s", { type: "abort" }), null);
+  globalThis.fetch = async () => Response.json({ success: true, data: { cancelled: false } });
+  assert.deepEqual(await sendAgentCommand("s", { type: "navigate_tree", targetId: "e" }), { cancelled: false });
+});
+
+test("only well-formed error envelopes can establish prompt rejection", async t => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  for (const payload of [
+    { error: 42, code: "prompt_rejected", accepted: false },
+    { error: "denied", code: 42, accepted: false },
+    { error: "denied", code: "prompt_rejected", accepted: "false" },
+    { success: true, error: "denied", code: "prompt_rejected", accepted: false },
+    { error: "denied", code: "prompt_rejected", accepted: true },
+    { code: "prompt_rejected", accepted: false },
+  ]) {
+    globalThis.fetch = async () => Response.json(payload, { status: 409 });
+    await assert.rejects(sendAgentCommand("s", { type: "prompt", message: "once" }), error => {
+      assert.equal(error.code, "agent_protocol_error");
+      assert.equal(error.accepted, undefined);
+      assert.equal(isPromptRejectedError(error), false);
+      return true;
+    });
+  }
 });

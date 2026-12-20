@@ -40,6 +40,7 @@ export function exportStudyGraph(state: StudyExportState) {
       version: source.version, diagnostics: source.diagnostics, createdAt: source.createdAt })),
     nodes: state.knowledge.nodes,
     relations: state.knowledge.relations,
+    ...(state.reasoningChains?.length ? { reasoningChains: state.reasoningChains } : {}),
     notes: state.knowledge.notes,
     checkpoints: state.checkpoints,
   };

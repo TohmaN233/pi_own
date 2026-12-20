@@ -1,3 +1,4 @@
+import { getStartupConfig } from "@/lib/startup-config";
 import { NextResponse } from "next/server";
 import { getLearningHarness } from "@/lib/harness-server";
 import {
@@ -5,7 +6,7 @@ import {
   getHarnessRuntimeVerification,
   getRpcSession,
 } from "@/lib/rpc-manager";
-import { activePortableModePackageForSnapshot } from "@/lib/portable-mode-pack-registry";
+import { activePortableModePackageManifestForSnapshot } from "@/lib/portable-mode-pack-registry";
 import { portableModuleFrontendEntry } from "../../../../../../packages/mode-pack-host/src/index.ts";
 
 export const dynamic = "force-dynamic";
@@ -14,7 +15,7 @@ export async function GET(request: Request) {
   try {
     const sessionId = new URL(request.url).searchParams.get("sessionId")?.trim();
     if (!sessionId) return NextResponse.json({ error: "sessionId is required" }, { status: 400 });
-    const learner = getLearningHarness().findCurrentSession(sessionId);
+    const learner = getStartupConfig().capabilities.learningHarness ? getLearningHarness().findCurrentSession(sessionId) : null;
     if (learner) {
       const live = getRpcSession(sessionId);
       const runtime = getHarnessRuntimeVerification(sessionId, learner.snapshot);
@@ -47,7 +48,7 @@ export async function GET(request: Request) {
       });
     }
     const generic = await getGenericModePackStatus(sessionId);
-    const archive = generic.runtime.binding?.snapshot ? activePortableModePackageForSnapshot(generic.runtime.binding.snapshot) : null;
+    const archive = generic.runtime.diagnostic !== "MODE_DISABLED_AT_STARTUP" && generic.runtime.binding?.snapshot ? activePortableModePackageManifestForSnapshot(generic.runtime.binding.snapshot) : null;
     const frontendEntry = archive && generic.runtime.binding?.snapshot
       ? portableModuleFrontendEntry(archive, generic.runtime.binding.snapshot.profileId) : null;
     return NextResponse.json({
@@ -63,11 +64,12 @@ export async function GET(request: Request) {
       expectedTools: generic.runtime.expectedTools,
       diagnostic: generic.runtime.diagnostic,
       packageContentHash: generic.runtime.packageContentHash,
-      frontend: frontendEntry ? { entry: frontendEntry, presentation: archive?.frontend?.presentation ?? "panel" } : null,
+      frontend: frontendEntry ? { entry: frontendEntry, presentation: archive?.frontend?.presentation ?? "panel",
+        ...(archive?.frontend?.launch ? { launch: archive.frontend.launch } : {}) } : null,
       frontendEntry,
       runtimeId: archive?.runtimeAssets?.find((asset) => asset.kind === "harness")?.id ?? null,
       projectCapabilities: archive?.projectCapabilities ?? [],
-      packs: generic.packs.map((item) => ({
+      packs: generic.packs.filter((item) => item.packageError !== "MODE_DISABLED_AT_STARTUP").map((item) => ({
         modePackId: item.definition.modePackId,
         title: item.definition.title,
         description: item.definition.description,

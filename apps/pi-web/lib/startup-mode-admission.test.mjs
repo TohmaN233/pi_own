@@ -1,0 +1,51 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { mkdtempSync, mkdirSync, rmSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createJiti } from "jiti";
+
+test("disabled restored modes remain readable but refuse restore, activation, new sessions, installs and runtime factories", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "pi-startup-mode-admission-"));
+  const cwd = join(root, "work"); mkdirSync(cwd);
+  const keys = ["PI_CODING_AGENT_DIR", "PI_LEARNING_HARNESS_DIR", "PI_MODE_PACK_STORE_PATH", "PI_ENABLED_MODE_MODULES"];
+  const env = Object.fromEntries(keys.map(key => [key, process.env[key]]));
+  const oldConfig = globalThis.__piStartupConfig;
+  const oldFetch = globalThis.fetch;
+  process.env.PI_CODING_AGENT_DIR = join(root, "agent");
+  process.env.PI_LEARNING_HARNESS_DIR = join(root, "data");
+  process.env.PI_MODE_PACK_STORE_PATH = join(root, "packs.json");
+  globalThis.fetch = async () => { throw new Error("Unexpected model/network call"); };
+  t.after(() => {
+    globalThis.__piStartupConfig = oldConfig;
+    globalThis.fetch = oldFetch;
+    for (const [key, value] of Object.entries(env)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
+    rmSync(root, { recursive: true, force: true });
+  });
+  const jiti = createJiti(import.meta.url, { tsconfigPaths: true });
+  const { parseStartupConfig } = await jiti.import("./startup-config.ts");
+  globalThis.__piStartupConfig = parseStartupConfig("all");
+  const { ModePackStore } = await jiti.import("./mode-pack-store.ts");
+  const rpc = await jiti.import("./rpc-manager.ts");
+  const { resolveSessionPath } = await jiti.import("./session-reader.ts");
+  const resolved = await new ModePackStore().resolve("course-builder", cwd);
+  const sessionId = rpc.createPersistedGenericSession(cwd, "Disabled course history", resolved.snapshot);
+  const path = await resolveSessionPath(sessionId);
+  const original = readFileSync(path, "utf8");
+  globalThis.__piStartupConfig = parseStartupConfig("general,coding");
+  const disabled = { code: "MODE_DISABLED_AT_STARTUP" };
+  await assert.rejects(() => rpc.startRpcSession(sessionId, path, cwd), disabled);
+  await assert.rejects(() => rpc.activateGenericModePack({ sessionId, modePackId: "course-builder", expectedSnapshotId: resolved.snapshot.resourceSnapshotId, idempotencyKey: "disabled" }), disabled);
+  await assert.rejects(() => rpc.createGenericModePackSession(cwd, "course-builder"), disabled);
+  const archive = { definition: { modePackId: "course-builder" }, moduleId: "course-builder", packageContentHash: `sha256:${"a".repeat(64)}` };
+  const { ensurePortableModePackageInstalled } = await jiti.import("./portable-mode-package-install.ts");
+  const { loadPortableModeRuntime } = await jiti.import("./portable-mode-runtime-loader.ts");
+  await assert.rejects(() => ensurePortableModePackageInstalled(archive, { resources: [] }), disabled);
+  await assert.rejects(() => loadPortableModeRuntime(archive), disabled);
+  const status = await rpc.getGenericModePackStatus(sessionId);
+  assert.equal(status.runtime.diagnostic, "MODE_DISABLED_AT_STARTUP");
+  assert.equal(status.runtime.binding.snapshot.profileId, "course-builder");
+  assert.equal(rpc.getRpcSession(sessionId), undefined);
+  assert.equal(globalThis.__piLearningHarness, undefined);
+  assert.equal(readFileSync(path, "utf8"), original, "disabled admission leaves historical transcript unchanged");
+});

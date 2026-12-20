@@ -5,6 +5,7 @@ import { access, readFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { studyAgentPaths } from "./study-agent-launcher";
+import { assertStudyWorkerEnabled, studyWorkerEnvironment } from "./startup-worker-admission";
 
 export async function studyEnvironmentWorkerScript() {
   for (const root of [resolve(dirname(fileURLToPath(import.meta.url)), ".."), process.cwd()]) {
@@ -21,6 +22,7 @@ export async function studyEnvironmentWorkerScript() {
 
 /** Queue claims fence installs; this ordinary-user process survives page and chat closure. */
 export async function launchStudyEnvironmentWorker(projectId: string) {
+  assertStudyWorkerEnabled();
   const entry = await studyEnvironmentWorkerScript();
   const paths = studyAgentPaths();
   const workerId = randomUUID();
@@ -29,7 +31,7 @@ export async function launchStudyEnvironmentWorker(projectId: string) {
   try {
     const child = spawn(process.execPath, [entry, "--project-id", projectId, "--worker-id", workerId], {
       cwd: dirname(entry), detached: true, windowsHide: true, stdio: ["ignore", log, log],
-      env: { ...process.env, PI_LEARNING_HARNESS_DIR: paths.directory },
+      env: { ...studyWorkerEnvironment(paths.agentDir), PI_LEARNING_HARNESS_DIR: paths.directory },
     });
     await new Promise<void>((ready, reject) => { child.once("spawn", ready); child.once("error", reject); });
     child.unref();

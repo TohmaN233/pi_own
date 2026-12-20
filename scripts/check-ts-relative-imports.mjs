@@ -2,7 +2,9 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import ts from "typescript";
 
-const ignoredDirectories = new Set([".git", ".next", "coverage", "dist", "node_modules"]);
+// .artifacts contains retained build/upgrade evidence, including relocated Next
+// generated types. It is not authored source even after leaving .next itself.
+const ignoredDirectories = new Set([".git", ".next", ".artifacts", ".codegraph", ".learning-harness-data", "coverage", "dist", "node_modules"]);
 const files = [];
 
 function collectTypescriptFiles(directory) {

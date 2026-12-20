@@ -32,6 +32,7 @@ import { StudyEnvironmentPackages } from "@/components/study/StudyEnvironmentPac
 import { StudyResearchResults } from "@/components/study/StudyResearchResults";
 import { StudyManuscript } from "@/components/study/StudyManuscript";
 import { StudyAssignment } from "@/components/study/StudyAssignment";
+import { StudyLearning } from "@/components/study/StudyLearning";
 import { StudyVisualInteraction } from "@/components/study/StudyVisualInteraction";
 import { StudyTeachingTransfer } from "@/components/study/StudyTeachingTransfer";
 import { StudyExternalReferences } from "@/components/study/StudyExternalReferences";
@@ -69,6 +70,7 @@ type WorkspaceData = {
 
 type ReadState = {
 	chunks: SourceChunk[];
+	startOffset: number;
 	nextOffset: number | null;
 	busy: boolean;
 	error: string | null;
@@ -92,7 +94,7 @@ type VisualInputState = {
 	error: string | null;
 };
 
-const INITIAL_READ_STATE: ReadState = { chunks: [], nextOffset: 0, busy: false, error: null };
+const INITIAL_READ_STATE: ReadState = { chunks: [], startOffset: 0, nextOffset: 0, busy: false, error: null };
 const SOURCE_SELECTION_LIMIT = 4000;
 const KNOWLEDGE_PAGE_SIZE = 12;
 
@@ -426,11 +428,14 @@ export function StudyWorkspace() {
 	const [notice, setNotice] = useState<string | null>(null);
 	const [retryKey, setRetryKey] = useState(0);
 	const [busy, setBusy] = useState(false);
+	const [studyLearningVersion, setStudyLearningVersion] = useState(0);
+	const foregroundPromptRef = useRef<((message: string) => Promise<void>) | null>(null);
 	const [rootPath, setRootPath] = useState("");
 	const [entryPath, setEntryPath] = useState("main.tex");
 	const [noteTitle, setNoteTitle] = useState("");
 	const [noteBody, setNoteBody] = useState("");
 	const [selectedSourceId, setSelectedSourceId] = useState("");
+	const sourceJump = useRef<{ sourceId: string; sourceHash: string; offset: number } | null>(null);
 	const [readState, setReadState] = useState<ReadState>(INITIAL_READ_STATE);
 	const [sourceSelection, setSourceSelection] = useState<SourceSelection | null>(null);
 	const [selectionQuestion, setSelectionQuestion] = useState("");
@@ -515,7 +520,10 @@ export function StudyWorkspace() {
 	);
 	const selectedSourceKey = selectedSource?.sourceId ?? "";
 	const selectedSourceHash = selectedSource?.contentHash ?? "";
-	const reviewSources = selectedSource ? readState.chunks.filter((chunk) => chunk.sourceId === selectedSource.sourceId && chunk.sourceHash === selectedSource.contentHash).map((chunk, offset) => ({ sourceId: selectedSource.sourceId, sourceHash: selectedSource.contentHash, chunkId: chunk.chunkId, offset, label: `${selectedSource.relativePath} · #${chunk.ordinal}` })) : [];
+	const reviewSources = selectedSource ? readState.chunks.flatMap((chunk, index) =>
+		chunk.sourceId === selectedSource.sourceId && chunk.sourceHash === selectedSource.contentHash
+			? [{ sourceId: chunk.sourceId, sourceHash: chunk.sourceHash, chunkId: chunk.chunkId, offset: readState.startOffset + index, label: `${selectedSource.relativePath} · #${chunk.ordinal}` }]
+			: []) : [];
 	const notePageCount = data ? Math.max(1, Math.ceil(data.knowledge.notes.length / KNOWLEDGE_PAGE_SIZE)) : 1;
 	const nodePageCount = data ? Math.max(1, Math.ceil(data.knowledge.nodes.length / KNOWLEDGE_PAGE_SIZE)) : 1;
 	const visibleKnowledgeNotes = data
@@ -551,7 +559,7 @@ export function StudyWorkspace() {
 			if (controller.signal.aborted || serial !== readSerial.current) return;
 			setReadState((current) => {
 				const combined = replace ? chunks : [...current.chunks, ...chunks.filter((chunk) => !current.chunks.some((existing) => existing.chunkId === chunk.chunkId))];
-				return { chunks: combined, nextOffset, busy: false, error: null };
+				return { chunks: combined, startOffset: replace ? offset : current.startOffset, nextOffset, busy: false, error: null };
 			});
 		} catch (value) {
 			if (controller.signal.aborted || serial !== readSerial.current) return;
@@ -568,8 +576,27 @@ export function StudyWorkspace() {
 		setSourceSelection(null);
 		setSelectionQuestion("");
 		setSelectionError(null);
-		if (selectedSourceKey && selectedSourceHash) void readSource(selectedSourceKey, selectedSourceHash, 0, true);
+		const jump = sourceJump.current;
+		sourceJump.current = null;
+		if (selectedSourceKey && selectedSourceHash) {
+			const offset = jump?.sourceId === selectedSourceKey && jump.sourceHash === selectedSourceHash ? jump.offset : 0;
+			void readSource(selectedSourceKey, selectedSourceHash, offset, true);
+		}
 	}, [readSource, selectedSourceHash, selectedSourceKey]);
+
+	const openLearningEvidence = useCallback((evidence: { sourceId: string; sourceHash: string; offset: number }) => {
+		if (!data?.sources.some((source) => source.sourceId === evidence.sourceId && source.contentHash === evidence.sourceHash)) {
+			setError("来源已更新，请重新载入学习工作区。");
+			return;
+		}
+		if (selectedSourceKey === evidence.sourceId) {
+			void readSource(evidence.sourceId, evidence.sourceHash, evidence.offset, true);
+		} else {
+			sourceJump.current = evidence;
+			setSelectedSourceId(evidence.sourceId);
+		}
+		(document.getElementById("study-source-fragments") ?? document.getElementById("sources"))?.focus();
+	}, [data?.sources, readSource, selectedSourceKey]);
 
 	useEffect(() => {
 		if (!sourceSelection) return;
@@ -752,6 +779,16 @@ export function StudyWorkspace() {
 		if (!operation.current) void refresh();
 	}, [refresh]);
 
+	const refreshLearningAfterTool = useCallback((toolName: string) => {
+		if (toolName === "study_training") setStudyLearningVersion((version) => version + 1);
+	}, []);
+
+	const requestLearningPlan = useCallback(async (message: string) => {
+		const send = foregroundPromptRef.current;
+		if (!send) throw new Error("请打开当前 Pi 对话后重试。");
+		await send(message);
+	}, []);
+
 	if (!sessionId) {
 		return <main className={styles.page}>
 			<StudyHeader data={null} sessionId="" setModeKind={setModeKind} onRefresh={() => setRetryKey((value) => value + 1)} loading={false} />
@@ -780,9 +817,10 @@ export function StudyWorkspace() {
 					{data && <>
 						<nav className={styles.sectionNav} aria-label="Study 工作区导航">
 							<span className={styles.sectionNavLabel}>工作区目录</span>
-							<div className={styles.sectionNavLinks}><a href="#sources">来源与阅读</a><a href="#notes">知识与笔记</a><a href="#tasks">任务状态</a>{data.visualizations.length > 0 && <a href="#visuals">可视化</a>}{(data.phase.phase === "research" || data.plans.length > 0) && <a href="#research-execution">研究计划</a>}</div>
+								<div className={styles.sectionNavLinks}><a href="#study-learning">理解训练</a><a href="#sources">来源与阅读</a><a href="#notes">知识与笔记</a><a href="#tasks">任务状态</a>{data.visualizations.length > 0 && <a href="#visuals">可视化</a>}{(data.phase.phase === "research" || data.plans.length > 0) && <a href="#research-execution">研究计划</a>}</div>
 						</nav>
 						<div className={styles.sections}>
+								<StudyLearning key={sessionId} sessionId={sessionId} phaseRevision={data.phase.revision} refreshVersion={studyLearningVersion + data.revision} onAsk={requestLearningPlan} onSource={openLearningEvidence} />
 							<StudySourceUpdates sessionId={sessionId} proposals={data.sourceUpdates} busy={busy} onDecision={(proposal, decision) => perform(async () => {
 								const applied = await postWorkspaceAction({ action: "source-update-decision", proposalId: proposal.proposalId, candidateHash: proposal.candidateHash, decision });
 								if (applied) setNotice(decision === "accept" ? "候选更新已采纳，本次临时备份已清理。" : "已拒绝候选，恢复原记录并保留待核对标记。");
@@ -816,7 +854,7 @@ export function StudyWorkspace() {
 										{readState.error && <p className={styles.error} role="alert">{readState.error}</p>}
 										<Checkpoints source={selectedSource} checkpoints={data.checkpoints} />
 									</aside>
-																	<div className={styles.sourceReaderBody}>
+																		<div className={styles.sourceReaderBody} id="study-source-fragments" tabIndex={-1}>
 																		<h4 className={styles.readerTitle}>阅读片段 · {readState.chunks.length} 个分块</h4>
 																		{readState.chunks.length === 0 && !readState.busy ? <p className={styles.dim}>点击来源后会读取前 3 个分块，可继续打开后续片段。</p> : <ol className={styles.chunkList}>{readState.chunks.map((chunk) => <li className={styles.chunk} key={chunk.chunkId}><div className={styles.locator}><strong>#{chunk.ordinal}</strong><span>{locatorLabel(chunk.locator)}</span></div><pre
 																							 tabIndex={0}
@@ -915,7 +953,7 @@ export function StudyWorkspace() {
 					</>}
 				</div>
 			</section>
-			<StudyConversation key={sessionId} sessionId={sessionId} onAgentEnd={refreshAfterAgent} />
+			<StudyConversation key={sessionId} sessionId={sessionId} onAgentEnd={refreshAfterAgent} onToolEnd={refreshLearningAfterTool} foregroundPromptRef={foregroundPromptRef} />
 		</div>
 	</main>;
 }

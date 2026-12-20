@@ -1,16 +1,17 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { gunzipSync } from "node:zlib";
 import test from "node:test";
 
 const root = resolve(import.meta.dirname, "..");
-const output = join(root, "apps", "pi-web", "runtime", "module-frontends");
-
-test("Course Builder and Study & Research have complete independent frontend trees", () => {
-  const result = spawnSync(process.execPath, [join(root, "scripts", "build-portable-module-frontends.mjs")], {
+test("Course Builder and Study & Research have complete independent isolated frontend trees", t => {
+  mkdirSync(join(root,".artifacts"),{recursive:true});
+  const output=mkdtempSync(join(root,".artifacts","portable-frontends-test-"));
+  t.after(()=>{assert.ok(output.startsWith(join(root,".artifacts")));rmSync(output,{recursive:true,force:true});});
+  const result = spawnSync(process.execPath, [join(root, "scripts", "build-portable-module-frontends.mjs"),"--output-root",output], {
     cwd: root, encoding: "utf8", timeout: 120_000,
   });
   assert.equal(result.status, 0, result.stderr);
@@ -36,4 +37,9 @@ test("Course Builder and Study & Research have complete independent frontend tre
       if (asset.contentEncoding === "gzip") assert.ok(gunzipSync(bytes).byteLength > bytes.byteLength, asset.path);
     }
   }
+});
+
+test("isolated frontend builder rejects destinations outside .artifacts",()=>{
+  const result=spawnSync(process.execPath,[join(root,"scripts/build-portable-module-frontends.mjs"),"--output-root",root],{cwd:root,encoding:"utf8",timeout:30000});
+  assert.notEqual(result.status,0);assert.match(result.stderr,/dedicated directory beneath \.artifacts/u);
 });

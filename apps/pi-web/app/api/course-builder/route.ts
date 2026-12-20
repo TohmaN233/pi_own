@@ -1,3 +1,4 @@
+import { startupRouteRefusal } from "@/lib/startup-route-admission";
 import { isApiRequestAllowed } from "@/lib/request-security";
 import { persistGenericSession } from "@/lib/rpc-manager";
 import { courseBuilderCommand,courseBuilderState,courseBuilderWorkspaceState,createCourseBuilderWorkspace,getCourseBuilderHost } from "@/lib/course-builder-service";
@@ -6,15 +7,29 @@ import type { CourseBuilderCommand } from "../../../../../packages/course-builde
 import { requestCourseRevision, type ReviewAction } from "@/lib/course-builder-revisions";
 import { withCourseTaskRequirements } from "@/lib/course-builder-lesson-tasks";
 import { prepareCourseWorkflowTask, startCourseWorkflowTask, type CourseWorkflowPrepareInput } from "@/lib/course-workflow-tasks";
+import { parseCourseWorkflowQualitySelection } from "@/lib/course-workflow-quality-selection";
 import { cleanupApprovedAssignmentAssets } from "@/lib/course-builder-assignment-assets";
 export const runtime="nodejs";
 export const dynamic="force-dynamic";
 
 export async function GET(request:Request) {
+  const startupRefusal = startupRouteRefusal("/api/course-builder"); if (startupRefusal) return startupRefusal;
+
  if(!isApiRequestAllowed(request))return Response.json({error:"Untrusted request"},{status:403});
- try{const sid=new URL(request.url).searchParams.get("sessionId");if(sid)await requireCourseBuilderWorkspace(builderString(sid));return Response.json(await courseBuilderWorkspaceState(sid));}catch(e){return builderError(e);}
+ try {
+  const params = new URL(request.url).searchParams;
+  if (params.get("view") === "project-choices") {
+   const projects = getCourseBuilderHost().listProjects().map(({ projectId, courseId, title, createdAt }) => ({ id: projectId, courseId, title, createdAt }));
+   return Response.json({ projects }, { headers: { "Cache-Control": "no-store" } });
+  }
+  const sid = params.get("sessionId");
+  if (sid) await requireCourseBuilderWorkspace(builderString(sid));
+  return Response.json(await courseBuilderWorkspaceState(sid));
+ } catch (e) { return builderError(e); }
 }
 export async function POST(request:Request) {
+  const startupRefusal = startupRouteRefusal("/api/course-builder"); if (startupRefusal) return startupRefusal;
+
  if(!isApiRequestAllowed(request))return Response.json({error:"Untrusted request"},{status:403});
  try {
   const b=await readCourseBuilderJson(request),action=builderString(b.action);
@@ -111,6 +126,7 @@ export async function POST(request:Request) {
         target:b.task==="plan" ? {week,session} : {lessonId:lesson!.lessonPlanId},task:b.task==="plan" ? "生成或修改所选课次教案，保存待审阅草案。" : b.task==="checkpoint" ? "根据已保存教案与课件整理课次覆盖记录，等待教师确认。" : "生成或按要求修改所选课件，保留已有内容与样式并编译 PDF。"};
     }
     input.task=withCourseTaskRequirements(input.task,typeof b.additionalRequirements==="string" ? b.additionalRequirements : "");
+    if(b.qualityReview !== undefined)input.qualityReview=parseCourseWorkflowQualitySelection(b.qualityReview);
     const prepared=await prepareCourseWorkflowTask(sid,input);
     const result=await startCourseWorkflowTask(sid,prepared.taskId);
     return Response.json({queued:true,result,...courseBuilderState(sid)});

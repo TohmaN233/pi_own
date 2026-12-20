@@ -3,20 +3,25 @@
   "sourceSkill": "course-planning-beamer",
   "sourceHash": "9246968e35d7c91aeb074eebef5edbe34e0a9abb91d308d64952ddefce99cbbe",
   "sharedSources": {
-    "lesson-blueprint": "1e041004e0d48ac89e1b2e0669aed7f7f273e3ce17476c85788ea953daf742b7",
-    "learning-to-learn": "735051ce8cd7ab6e43f3de98839505842cf6b6dbf7865c99eb18b06407663518",
-    "curriculum-continuity": "b4bb5a33e8f114ddf22f12f570ed7422664083c256695a9120a7e5d3e7ed1fb3",
-    "evidence-ledger": "1c514605946d0d29a8f6f1c58c725c70200bc8254b140d5e70ced9f1cbfb4256",
+    "lesson-blueprint": "9b7bddfd9090365950d9615c2ad411c849056d436180d3bc386ae8ddf9bcd063",
+    "learning-to-learn": "87124d92ed9039d6ac9596c1294e6a9b76633a7dc7bbd730834cbab663f1f2b5",
+    "curriculum-continuity": "ae6a2754972ae28134ed4f663dcadecd02293996fc627feba1bc71a21fbe6b64",
+    "evidence-ledger": "7bcf42eb68569eb1b42f79efd99b43fd47d39eb97f5f8543ce65eba8fe08c222",
     "revision-discipline": "90563d0696e91555f1676e25113d9748ab154cb47d3f25b0e83b8aa988df9cb2",
-    "learn-by-doing": "9411ea2392fabdc75fa1ebb3896b30d5ee6a32fa9bd1feb4bfd57b16e81f68a1",
-    "feynman-teach-back": "213db2e7a19b8aadc15263a2257b198ccaaa7dde522092f755a5bd5298b7ee2d"
+    "learn-by-doing": "f0736e1a2027440bc25457bfd2791ab298c9225f2e674baaea6969c8c1465cce",
+    "feynman-teach-back": "e4b55db670c8c0984249ca90dccd571e0bb344cb61002577cfcd5b9bfd4aa156",
+    "slide-design": "a225a7c470161940aa84658b84ddc92aca0ace81c5eed1087948c442c9e6dda7",
+    "beamer-planning": "e7e42a9620e454ee2fae1350620b051ea5dbc7c2098d0eb0f9ae12df49ec7450",
+    "beamer-authoring": "0545442905576f1bac40cbfa2b966f3f7ddce30d047056d32fc141d97ca533e1",
+    "beamer-figures": "e46a9a0c3fad55378b24611a629a81a40a82708ecf385e08c518ad7ef8302b9c",
+    "beamer-verification": "691dbbf587b37d414ef0239bbe04becb5c9dab54f43284abc53cfcb6c9acd4c6"
   },
   "products": [
     {
       "id": "course-lesson-artifacts",
       "kind": "bundle",
       "name": "单课草案与 PDF/Rmd",
-      "sourceHash": "425a9bd9f5ab5dc2b19427e747ee2e82ab1dce1476bf830f9cdcfaa526f51f3b",
+      "sourceHash": "79af67665188e19d37f7944e5090bb824da589d08954f4a0d41a22472c5e3265",
       "references": [
         {
           "path": "references/product-guide.md",
@@ -37,6 +42,26 @@
         {
           "path": "references/revision-discipline.md",
           "sha256": "ddb33c486b41568023330bb8e45c2361f4a859dfbe93359bc7b86b0ff6450692"
+        },
+        {
+          "path": "references/slide-design.md",
+          "sha256": "a225a7c470161940aa84658b84ddc92aca0ace81c5eed1087948c442c9e6dda7"
+        },
+        {
+          "path": "references/beamer-planning.md",
+          "sha256": "e7e42a9620e454ee2fae1350620b051ea5dbc7c2098d0eb0f9ae12df49ec7450"
+        },
+        {
+          "path": "references/beamer-authoring.md",
+          "sha256": "0545442905576f1bac40cbfa2b966f3f7ddce30d047056d32fc141d97ca533e1"
+        },
+        {
+          "path": "references/beamer-figures.md",
+          "sha256": "e46a9a0c3fad55378b24611a629a81a40a82708ecf385e08c518ad7ef8302b9c"
+        },
+        {
+          "path": "references/beamer-verification.md",
+          "sha256": "691dbbf587b37d414ef0239bbe04becb5c9dab54f43284abc53cfcb6c9acd4c6"
         }
       ],
       "authorSchema": {
@@ -226,7 +251,7 @@
       "id": "course-slide-revision",
       "kind": "deck",
       "name": "修改现有 Beamer",
-      "sourceHash": "b72540673c16920aebc1e450a2a71b6ae0094687678641efa1674de03882ab39",
+      "sourceHash": "4767a17963ed393563b58828a831836d0438a516059917adafa7ef55facb7a46",
       "references": [
         {
           "path": "references/product-guide.md",
@@ -235,6 +260,26 @@
         {
           "path": "references/revision-discipline.md",
           "sha256": "ddb33c486b41568023330bb8e45c2361f4a859dfbe93359bc7b86b0ff6450692"
+        },
+        {
+          "path": "references/slide-design.md",
+          "sha256": "a225a7c470161940aa84658b84ddc92aca0ace81c5eed1087948c442c9e6dda7"
+        },
+        {
+          "path": "references/beamer-planning.md",
+          "sha256": "e7e42a9620e454ee2fae1350620b051ea5dbc7c2098d0eb0f9ae12df49ec7450"
+        },
+        {
+          "path": "references/beamer-authoring.md",
+          "sha256": "0545442905576f1bac40cbfa2b966f3f7ddce30d047056d32fc141d97ca533e1"
+        },
+        {
+          "path": "references/beamer-figures.md",
+          "sha256": "e46a9a0c3fad55378b24611a629a81a40a82708ecf385e08c518ad7ef8302b9c"
+        },
+        {
+          "path": "references/beamer-verification.md",
+          "sha256": "691dbbf587b37d414ef0239bbe04becb5c9dab54f43284abc53cfcb6c9acd4c6"
         }
       ],
       "authorSchema": {
@@ -906,7 +951,7 @@
       "id": "course-beamer-deck",
       "kind": "deck",
       "name": "Beamer课件",
-      "sourceHash": "19c648207a96f44204939a62a44c107b586a46961399b3f280df9dbd5bf98af4",
+      "sourceHash": "3141dd3422eb0280de41e0a761001c68934a47d36f288250ed2be921e5f1e32e",
       "references": [
         {
           "path": "references/product-guide.md",
@@ -915,6 +960,26 @@
         {
           "path": "references/revision-discipline.md",
           "sha256": "ddb33c486b41568023330bb8e45c2361f4a859dfbe93359bc7b86b0ff6450692"
+        },
+        {
+          "path": "references/slide-design.md",
+          "sha256": "a225a7c470161940aa84658b84ddc92aca0ace81c5eed1087948c442c9e6dda7"
+        },
+        {
+          "path": "references/beamer-planning.md",
+          "sha256": "e7e42a9620e454ee2fae1350620b051ea5dbc7c2098d0eb0f9ae12df49ec7450"
+        },
+        {
+          "path": "references/beamer-authoring.md",
+          "sha256": "0545442905576f1bac40cbfa2b966f3f7ddce30d047056d32fc141d97ca533e1"
+        },
+        {
+          "path": "references/beamer-figures.md",
+          "sha256": "e46a9a0c3fad55378b24611a629a81a40a82708ecf385e08c518ad7ef8302b9c"
+        },
+        {
+          "path": "references/beamer-verification.md",
+          "sha256": "691dbbf587b37d414ef0239bbe04becb5c9dab54f43284abc53cfcb6c9acd4c6"
         }
       ],
       "authorSchema": {
@@ -1000,7 +1065,7 @@
       "references": [
         {
           "path": "references/product-guide.md",
-          "sha256": "488e4728d67321a01d94771435f80e95e06e0350a6b3b289add517107170cae6"
+          "sha256": "830f14afdb3c711f8d0031cee5dda400fb7949bf5deab227c289b21ac7835bd4"
         },
         {
           "path": "references/revision-discipline.md",
@@ -1214,7 +1279,7 @@
       "references": [
         {
           "path": "references/product-guide.md",
-          "sha256": "12438f1e5a040fb4e6e980291539d8a02f9a61d4db76022704eafccafea84b7d"
+          "sha256": "879ed116d3d67b1477b8447998181cea60102377d414bd8c28e0f17b3533db6f"
         },
         {
           "path": "references/revision-discipline.md",

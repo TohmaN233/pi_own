@@ -2,9 +2,11 @@ import { getGenericModePackStatus, getRpcSession } from "./rpc-manager";
 import { assertCourseBuilderSession } from "./course-builder-service";
 import { resolveSessionPath } from "./session-reader";
 import { isCourseBuilderSnapshot } from "./course-builder-mode";
+import { assertPortableRouteSession } from "./startup-route-admission";
 
 /** Persisted teacher work does not depend on a live model or current Skill snapshot. */
 export async function requireCourseBuilderWorkspace(sessionId: string, idle = false) {
+ assertPortableRouteSession(sessionId);
  assertCourseBuilderSession(sessionId);
  const wrapper = getRpcSession(sessionId);
  if (!wrapper?.isAlive() && !await resolveSessionPath(sessionId)) throw new Error(`Pi session not found: ${sessionId}`);
@@ -12,6 +14,7 @@ export async function requireCourseBuilderWorkspace(sessionId: string, idle = fa
 }
 
 export async function requireCourseBuilderRuntime(sessionId: string, idle = false) {
+ assertPortableRouteSession(sessionId);
  assertCourseBuilderSession(sessionId);
  const status=await getGenericModePackStatus(sessionId);
  const wrapper=getRpcSession(sessionId);

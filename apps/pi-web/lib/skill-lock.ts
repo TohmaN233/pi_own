@@ -25,6 +25,7 @@ interface AnnotateSkillOptions {
   localSkillsDirectory?: string;
   cwd: string;
   agentDir: string;
+  homeDir?: string;
   globalLockPath?: string;
   projectLockPath?: string;
 }
@@ -124,7 +125,8 @@ export function annotateSkillsWithInstallInfo(
   {
     cwd,
     agentDir,
-    globalLockPath = getGlobalSkillsLockPath(),
+    homeDir = runtimeHomeDirectory(),
+    globalLockPath = getGlobalSkillsLockPath({ homeDir }),
     projectLockPath = join(cwd, "skills-lock.json"),
     localSkillsDirectory,
   }: AnnotateSkillOptions,
@@ -132,17 +134,18 @@ export function annotateSkillsWithInstallInfo(
   const globalEntries = readSkillLock(globalLockPath);
   const projectEntries = readSkillLock(projectLockPath);
   const localEntries = localSkillsDirectory ? readSkillLock(join(localSkillsDirectory, ".skills-lock.json")) : {};
-  const globalSkillsRoot = join(agentDir, "skills");
-  const projectSkillsRoot = join(cwd, ".pi", "skills");
+  const globalSkillsRoots = [join(agentDir, "skills"), join(homeDir, ".agents", "skills")];
+  const projectSkillsRoots = [join(cwd, ".pi", "skills"), join(cwd, ".agents", "skills")];
+  const isWithinAny = (path: string, roots: string[]) => roots.some((root) => isWithin(path, root));
 
   return skills.map((skill) => {
     if (!existsSync(skill.filePath)) return skill;
 
     const localInstall = localSkillsDirectory && isWithin(skill.filePath, localSkillsDirectory)
       ? getInstallInfo(localEntries, skill.name, "project") : undefined;
-    const install = localInstall ? { ...localInstall, directory: localSkillsDirectory } : isWithin(skill.filePath, globalSkillsRoot)
+    const install = localInstall ? { ...localInstall, directory: localSkillsDirectory } : isWithinAny(skill.filePath, globalSkillsRoots)
       ? getInstallInfo(globalEntries, skill.name, "global")
-      : isWithin(skill.filePath, projectSkillsRoot)
+      : isWithinAny(skill.filePath, projectSkillsRoots)
         ? getInstallInfo(projectEntries, skill.name, "project")
         : undefined;
 

@@ -1,4 +1,5 @@
-import { constants, copyFileSync, createReadStream, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { createReadStream, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { rename } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
 import { basename, dirname, join, posix, relative, resolve } from "node:path";
 import lockfile from "proper-lockfile";
@@ -8,26 +9,42 @@ import { compileModePackDraft, ResourceCatalog } from "../../../packages/profile
 import { createPortableModePackage, createStoredPortableModePackage, parsePortableModePackage, portableModePackageAssetHash, portableModuleProfileIds, type PortableModePackage } from "../../../packages/mode-pack-host/src/index.ts";
 import { ModePackStore, definitionToDraft } from "./mode-pack-store";
 import { inspectModePackInventory } from "./mode-pack-inventory";
-import { portableModePackageDirectory, portableModeTemporaryDirectory, readLatestPortableModePackages, readPortableModePackage, verifyStoredPortableFile, withPortableModePackageCandidate } from "./portable-mode-pack-registry";
+import { persistInstalledPortableModePackageIndex, portableModePackageDirectory, portableModeTemporaryDirectory, readLatestPortableModePackages, readPortableModePackage, verifyStoredPortableFile, withPortableModePackageCandidate } from "./portable-mode-pack-registry";
 import { PortableModeImportConflictError, preflightPortableExternalDependencies, preflightPortableHostCapabilities, preflightPortableLocalNpmPayload, preflightPortableSharedResources, preflightPortableTargetPlatform, preflightSelectedPortableSkills } from "./portable-mode-import-preflight";
 import { bundledCodeModePackage } from "./bundled-code-mode-package";
 import { COURSE_BUILDER_DRAFT } from "./course-builder-pack";
 import { STUDY_RESEARCH_DRAFTS } from "./study-research-pack";
 import { ensurePortableModePackageInstalled, portableSelectedNpmDependencies, type PortableModePackageSelection } from "./portable-mode-package-install";
 import { packPortableOfflineRuntime } from "./portable-mode-offline-runtime";
-import { loadPortableModeRuntime } from "./portable-mode-runtime-loader";
+import { loadPortableModeRuntime, validatePortableRuntimeManifestAtImport } from "./portable-mode-runtime-loader";
 import { preflightPortablePublicRegistrations } from "./portable-mode-registration-preflight";
 import { resolveSharedResourceProviders } from "./portable-mode-shared-resources";
+import { materializePortableModeArchiveFiles } from "./portable-mode-archive-files";
 
 function safeName(value: string): string { return value.replace(/[^a-z0-9.-]+/giu, "_"); }
 function resourceKey(kind: string, id: string): string { return `${kind}:${id}`; }
 
-async function withOfflineNpmRuntime(archive: PortableModePackage): Promise<PortableModePackage> {
+async function renameStageWithRetry(stage: string, target: string): Promise<void> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await rename(stage, target);
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if ((code !== "EPERM" && code !== "EACCES" && code !== "EBUSY") || attempt >= 40) throw error;
+      await new Promise((resolveDelay) => setTimeout(resolveDelay, 250));
+    }
+  }
+}
+
+async function withOfflineNpmRuntime(archive: PortableModePackage, purpose?: "export"): Promise<PortableModePackage> {
   if (archive.offlineRuntime) return archive;
   const selection: PortableModePackageSelection = { resources: archive.resources.map((resource) => ({ kind: resource.kind, id: resource.id, enabled: true })) };
   const dependencies = portableSelectedNpmDependencies(archive, selection);
   if (dependencies.length === 0) return archive;
-  const runtime = await ensurePortableModePackageInstalled(archive, selection);
+  // Creating an offline archive consumes the entire tree, even when this is
+  // used internally during installation rather than an explicit UI export.
+  const runtime = await ensurePortableModePackageInstalled(archive, selection, { purpose: purpose ?? "export" });
   const marker = JSON.parse(readFileSync(join(runtime, ".portable-install.json"), "utf8")) as { nodeModulesHash?: unknown };
   if (typeof marker.nodeModulesHash !== "string" || !/^sha256:[a-f0-9]{64}$/u.test(marker.nodeModulesHash)) {
     throw new Error("Portable npm runtime has no verified content marker");
@@ -283,7 +300,7 @@ async function bundledEducationModule(modePackId: string, cwd: string): Promise<
     : STUDY_RESEARCH_DRAFTS.some((draft) => draft.modePackId === modePackId) ? "study-research" : null;
   if (!moduleId) return null;
   const drafts = moduleId === "course-builder" ? [COURSE_BUILDER_DRAFT] : STUDY_RESEARCH_DRAFTS;
-  const inventory = await inspectModePackInventory(cwd);
+  const inventory = await inspectModePackInventory(cwd, { purpose: "export" });
   const root = join(process.cwd(), "runtime");
   const webRoot = existsSync(join(root, "module-frontends")) ? root : join(process.cwd(), "apps", "pi-web", "runtime");
   const frontendRoot = join(webRoot, "module-frontends", moduleId);
@@ -357,11 +374,11 @@ async function bundledEducationModule(modePackId: string, cwd: string): Promise<
 }
 
 export async function exportPortableModePackage(modePackId: string, cwd: string): Promise<PortableModePackage> {
-  const inventory = await inspectModePackInventory(cwd, { includeBundledCode: modePackId === "coding" });
+  const inventory = await inspectModePackInventory(cwd, { purpose: "export", includeBundledCode: modePackId === "coding" });
   const saved = new ModePackStore().getCustom(modePackId);
   const definition = saved ?? inventory.builtinPacks[modePackId];
   if (!definition) throw new Error(`Unknown Mode Pack: ${modePackId}`);
-  if (!saved && modePackId === bundledCodeModePackage().definition.modePackId && definition.packageContentHash === bundledCodeModePackage().packageContentHash) return withOfflineNpmRuntime(bundledCodeModePackage());
+  if (!saved && modePackId === "coding" && definition.packageContentHash === bundledCodeModePackage().packageContentHash) return withOfflineNpmRuntime(bundledCodeModePackage(), "export");
   if (!definition.packageContentHash) {
     const educationPackage = await bundledEducationModule(modePackId, cwd);
     if (educationPackage) return educationPackage;
@@ -369,7 +386,7 @@ export async function exportPortableModePackage(modePackId: string, cwd: string)
   if (definition.packageContentHash) {
     const packaged = readPortableModePackage(definition.packageContentHash);
     if (!packaged) throw new Error(`Portable Mode Package cache is unavailable: ${definition.packageContentHash}`);
-    return withOfflineNpmRuntime(archiveWithDefinition(definition, hydrateStoredArchive(packaged)));
+    return withOfflineNpmRuntime(archiveWithDefinition(definition, hydrateStoredArchive(packaged)), "export");
   }
   const files = new Map<string, PortableModePackage["files"][number]>(); const resources: PortableModePackage["resources"] = [];
   // A portable module must also carry components that are selectable after
@@ -553,7 +570,7 @@ async function includeOfflineRuntime(base: PortableFileExport): Promise<Portable
   const selection: PortableModePackageSelection = { resources: base.archive.resources.map((resource) => ({ kind: resource.kind, id: resource.id, enabled: true })) };
   const dependencies = portableSelectedNpmDependencies(base.archive, selection);
   if (dependencies.length === 0) return base;
-  const runtime = await ensurePortableModePackageInstalled(base.archive, selection);
+  const runtime = await ensurePortableModePackageInstalled(base.archive, selection, { purpose: "export" });
   const marker = JSON.parse(readFileSync(join(runtime, ".portable-install.json"), "utf8")) as { nodeModulesHash?: unknown };
   if (typeof marker.nodeModulesHash !== "string" || !/^sha256:[a-f0-9]{64}$/u.test(marker.nodeModulesHash)) throw new Error("Portable npm runtime has no verified content marker");
   const temporary = join(portableModeTemporaryDirectory(), `pi-own-mode-runtime-${randomUUID()}.tar.gz`);
@@ -682,18 +699,12 @@ async function installPortableModePackage(archive: PortableModePackage, cwd: str
       }
       mkdirSync(stage, { recursive: false });
       try {
-        for (const file of archive.files) {
-          const destination = join(stage, file.path); mkdirSync(dirname(destination), { recursive: true });
-          if (sourceDirectory) {
-            verifyStoredPortableFile(join(sourceDirectory, file.path), file.bytes, file.contentHash);
-            copyFileSync(join(sourceDirectory, file.path), destination, constants.COPYFILE_EXCL);
-          } else writeFileSync(destination, Buffer.from(file.base64!, "base64"), { flag: "wx" });
-        }
+        materializePortableModeArchiveFiles(archive, stage, sourceDirectory);
         writeFileSync(join(stage, "manifest.json"), `${stableStringify(storedManifest(archive))}\n`, { flag: "wx" });
         const staged = parsePortableModePackage(JSON.parse(readFileSync(join(stage, "manifest.json"), "utf8")) as unknown, { storedManifest: true });
         for (const file of staged.files) verifyStoredPortableFile(join(stage, file.path), file.bytes, file.contentHash);
         for (const definition of definitions) preflightSelectedPortableSkills(archive, stage, cwd, definition);
-        renameSync(stage, target);
+        await renameStageWithRetry(stage, target);
       } finally {
         if (existsSync(stage)) rmSync(stage, { recursive: true, force: true });
       }
@@ -712,7 +723,7 @@ async function installPortableModePackage(archive: PortableModePackage, cwd: str
         await ensurePortableModePackageInstalled(archive, selection);
       }
       if (archive.runtimeAssets?.length) {
-        try { await loadPortableModeRuntime(archive); }
+        try { validatePortableRuntimeManifestAtImport(archive); await loadPortableModeRuntime(archive); }
         catch (error) {
           throw new PortableModeImportConflictError([{
             kind: "runtime-activation",
@@ -738,11 +749,13 @@ async function installPortableModePackage(archive: PortableModePackage, cwd: str
         }
       }
       probedPeerHashes = peers.map((peer) => peer.packageContentHash).sort().join("\0");
-      return (await new ModePackStore().installArchiveDefinitions(
+      const installed = (await new ModePackStore().installArchiveDefinitions(
         definitions, cwd, expectedRevision, preflightShared,
         archive.sharedResources?.length ? archive.packageContentHash : undefined,
         options.editableBuiltinRevisions,
       ))[0];
+      persistInstalledPortableModePackageIndex(archive);
+      return installed;
     });
   } finally { await release(); }
 }

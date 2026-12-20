@@ -82,6 +82,8 @@ export interface StudyExecutionCoordinatorOptions {
 	coordinatorId?: string;
 	adapters: readonly StudyExecutionAdapter[];
 	artifactDirectory: string;
+	/** Filters only unstarted claims; live executions still receive reconciliation. */
+	canStartJob?: (job: ExecutionQueueJob) => boolean;
 }
 
 export interface CoordinatorPublicResult {
@@ -123,6 +125,9 @@ export interface DetachedCoordinatorLaunchOptions {
 	nodeExecutablePath?: string;
 	intervalMs?: number;
 	workerLeaseMs?: number;
+	/** Host-frozen startup identity; different live configurations cannot reuse a worker. */
+	startupConfigFingerprint?: string;
+	environment?: NodeJS.ProcessEnv;
 }
 
 export interface DetachedCoordinatorLaunchRequest {
@@ -178,6 +183,7 @@ interface DetachedCoordinatorWorkerRecord {
 	lastHeartbeatAt: string | null;
 	leaseExpiresAt: string;
 	lastError: { code: string; message: string; observedAt: string } | null;
+	startupConfigFingerprint?: string;
 }
 
 export class StudyExecutionCoordinatorError extends Error {
@@ -202,11 +208,13 @@ export class StudyExecutionCoordinator {
 	private readonly adapters: ReadonlyMap<string, StudyExecutionAdapter>;
 	private readonly artifactDirectory: string;
 	private readonly active = new Map<string, ActiveLease>();
+	private readonly canStartJob?: (job: ExecutionQueueJob) => boolean;
 	private running = false;
 
 	constructor(options: StudyExecutionCoordinatorOptions) {
 		this.database = options.database;
 		this.queue = options.queue;
+		this.canStartJob = options.canStartJob;
 		this.coordinatorId = options.coordinatorId ?? `detached-coordinator:${randomUUID()}`;
 		if (!this.coordinatorId.trim() || this.coordinatorId.length > 256) {
 			throw new StudyExecutionCoordinatorError("COORDINATOR_ID_INVALID", "coordinatorId must be bounded text");
@@ -403,7 +411,7 @@ export class StudyExecutionCoordinator {
 				)
 					await this.recoverReconciliation(job);
 			}
-			const claim = this.queue.claimNext(this.coordinatorId);
+			const claim = this.queue.claimNext(this.coordinatorId, this.canStartJob);
 			if (!claim) return { claimedJobId: null, reconciledJobIds };
 			await this.driveClaim(claim.job);
 			return { claimedJobId: claim.job.queueJobId, reconciledJobIds };
@@ -905,6 +913,7 @@ export async function ensureDetachedStudyExecutionCoordinator(
 			lastHeartbeatAt: null,
 			leaseExpiresAt: new Date(Date.now() + launch.workerLeaseMs).toISOString(),
 			lastError: null,
+			...(launch.startupConfigFingerprint ? { startupConfigFingerprint: launch.startupConfigFingerprint } : {}),
 		};
 		saveDetachedWorkerRecord(database, starting);
 		return { action: "spawn" as const, workerToken };
@@ -1702,6 +1711,8 @@ interface NormalizedDetachedCoordinatorLaunch {
 	nodeExecutablePath: string;
 	intervalMs: number;
 	workerLeaseMs: number;
+	startupConfigFingerprint?: string;
+	environment?: NodeJS.ProcessEnv;
 }
 
 function normalizeDetachedCoordinatorLaunch(
@@ -1722,6 +1733,12 @@ function normalizeDetachedCoordinatorLaunch(
 		);
 	}
 	const workerLeaseMs = options.workerLeaseMs ?? Math.max(30_000, intervalMs * 6);
+	if (options.startupConfigFingerprint !== undefined && !/^[a-f0-9]{64}$/u.test(options.startupConfigFingerprint)) {
+		throw new StudyExecutionCoordinatorError(
+			"DETACHED_COORDINATOR_CONFIG_INVALID",
+			"startupConfigFingerprint must be a SHA-256 digest",
+		);
+	}
 	if (!Number.isSafeInteger(workerLeaseMs) || workerLeaseMs < intervalMs * 3 || workerLeaseMs > 300_000) {
 		throw new StudyExecutionCoordinatorError(
 			"DETACHED_COORDINATOR_CONFIG_INVALID",
@@ -1738,6 +1755,8 @@ function normalizeDetachedCoordinatorLaunch(
 		nodeExecutablePath,
 		intervalMs,
 		workerLeaseMs,
+		startupConfigFingerprint: options.startupConfigFingerprint,
+		environment: options.environment,
 	};
 }
 
@@ -1770,7 +1789,7 @@ async function spawnDetachedCoordinator(
 				workerToken,
 				"--watch",
 			],
-			{ detached: true, stdio: ["ignore", log.fd, log.fd], windowsHide: true },
+			{ detached: true, stdio: ["ignore", log.fd, log.fd], windowsHide: true, env: launch.environment },
 		);
 		await new Promise<void>((resolve, reject) => {
 			child.once("spawn", resolve);
@@ -1918,7 +1937,8 @@ function assertDetachedLaunchMatches(
 		record.artifactDirectory !== launch.artifactDirectory ||
 		record.nodeExecutablePath !== launch.nodeExecutablePath ||
 		record.intervalMs !== launch.intervalMs ||
-		record.workerLeaseMs !== launch.workerLeaseMs
+		record.workerLeaseMs !== launch.workerLeaseMs ||
+		record.startupConfigFingerprint !== launch.startupConfigFingerprint
 	) {
 		throw new StudyExecutionCoordinatorError(
 			"DETACHED_COORDINATOR_CONFIG_CONFLICT",
@@ -1979,6 +1999,9 @@ function validateDetachedWorkerRecord(value: unknown): DetachedCoordinatorWorker
 			value.lastHeartbeatAt === null ? null : storedTimestamp(value.lastHeartbeatAt, "lastHeartbeatAt"),
 		leaseExpiresAt: storedTimestamp(value.leaseExpiresAt, "leaseExpiresAt"),
 		lastError: storedWorkerError(value.lastError),
+		...(value.startupConfigFingerprint !== undefined
+			? { startupConfigFingerprint: storedText(value.startupConfigFingerprint, "startupConfigFingerprint", 64) }
+			: {}),
 	};
 	if (
 		!isAbsolute(record.databasePath) ||

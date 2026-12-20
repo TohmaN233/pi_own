@@ -12,8 +12,10 @@ test('ignore generated Next output while keeping authored .js import rejection',
   const cwd = mkdtempSync(join(tmpdir(), 'pi-ts-import-scope-'));
   try {
     mkdirSync(join(cwd, 'apps/web/.next/types'), { recursive: true });
+    mkdirSync(join(cwd, '.artifacts/upgrade-backup/types'), { recursive: true });
     mkdirSync(join(cwd, 'apps/web/lib'), { recursive: true });
     writeFileSync(join(cwd, 'apps/web/.next/types/route.ts'), 'import x from "../route.js";\n');
+    writeFileSync(join(cwd, '.artifacts/upgrade-backup/types/route.ts'), 'import x from "../route.js";\n');
     writeFileSync(join(cwd, 'apps/web/lib/ok.ts'), 'import x from "./helper.ts";\n');
     const clean = spawnSync(process.execPath, [script], { cwd, encoding: 'utf8' });
     assert.equal(clean.status, 0, clean.stderr);
@@ -22,5 +24,6 @@ test('ignore generated Next output while keeping authored .js import rejection',
     assert.equal(bad.status, 1);
     assert.match(bad.stderr, /bad\.ts/);
     assert.doesNotMatch(bad.stderr, /\.next/);
+    assert.doesNotMatch(bad.stderr, /\.artifacts/);
   } finally { rmSync(cwd, { recursive: true, force: true }); }
 });

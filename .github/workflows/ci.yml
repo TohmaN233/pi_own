@@ -32,8 +32,10 @@ jobs:
       - name: Install dependencies
         run: npm ci --ignore-scripts
 
-      - name: Build
-        run: npm run build
+      - name: Build using the verified model catalog
+        run: |
+          cp -R third_party/pi-model-data packages/ai/src/providers/data
+          npm run build:offline
 
       - name: Install pinned Pi Web dependencies
         run: npm ci --prefix apps/pi-web --ignore-scripts

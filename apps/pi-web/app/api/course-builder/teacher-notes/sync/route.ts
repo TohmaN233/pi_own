@@ -1,3 +1,4 @@
+import { startupRouteRefusal } from "@/lib/startup-route-admission";
 import { isApiRequestAllowed } from "@/lib/request-security";
 import { getCourseBuilderHost } from "@/lib/course-builder-service";
 import { requireCourseBuilderWorkspace, readCourseBuilderJson, builderString, builderError } from "@/lib/course-builder-request";
@@ -5,6 +6,8 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 export async function POST(request: Request) {
+  const startupRefusal = startupRouteRefusal("/api/course-builder"); if (startupRefusal) return startupRefusal;
+
   if (!isApiRequestAllowed(request)) return Response.json({ error: "Untrusted request" }, { status: 403 });
   try {
     const body = await readCourseBuilderJson(request);

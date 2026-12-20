@@ -1,8 +1,10 @@
+import { isModeEnabledAtStartup } from "@/lib/startup-config";
+import { startupModeSelectionEnabled } from "@/lib/startup-mode-admission";
 import { NextResponse } from "next/server";
 import { getGenericModePackStatus } from "@/lib/rpc-manager";
 import { ModePackStore, definitionToDraft } from "@/lib/mode-pack-store";
 import { isApiRequestAllowed } from "@/lib/request-security";
-import { readLatestPortableModePackageManifests, readPortableModePackage } from "@/lib/portable-mode-pack-registry";
+import { readLatestPortableModePackageManifests, readPortableModePackage, readPortableModePackageManifest } from "@/lib/portable-mode-pack-registry";
 import { bundledCodeModePackage } from "@/lib/bundled-code-mode-package";
 import { composePortableModePackage } from "@/lib/portable-mode-pack-service";
 import { portableModuleProfileIds, type PortableModePackage } from "../../../../../packages/mode-pack-host/src/index.ts";
@@ -25,7 +27,7 @@ export async function GET(request: Request) {
     const sessionId = requiredString(params.get("sessionId"), "sessionId");
     const status = await getGenericModePackStatus(sessionId);
     const archives = new Map<string, PortableModePackage | null>();
-    const packageResources = [...new Map([bundledCodeModePackage(), ...readLatestPortableModePackageManifests()]
+    const packageResources = [...new Map([...(isModeEnabledAtStartup("coding") ? [bundledCodeModePackage()] : []), ...readLatestPortableModePackageManifests().filter((archive) => startupModeSelectionEnabled({ ...archive.definition, moduleId: archive.moduleId, packageContentHash: archive.packageContentHash }))]
       .map((archive) => [archive.packageContentHash, archive] as const)).values()]
       .flatMap((archive) => archive.resources.filter((resource) => resource.kind === "skill" || resource.kind === "extension")
         .map((resource) => ({
@@ -40,12 +42,12 @@ export async function GET(request: Request) {
     return NextResponse.json({
       sessionId,
       cwd: status.runtime.cwd,
-      packs: status.packs.map((item) => ({
+      packs: status.packs.filter((item) => item.packageError !== "MODE_DISABLED_AT_STARTUP").map((item) => ({
         ...(() => {
           const hash = item.definition.packageContentHash;
           if (!hash || item.packageError) return {};
           try {
-            if (!archives.has(hash)) archives.set(hash, readPortableModePackage(hash));
+            if (!archives.has(hash)) archives.set(hash, readPortableModePackageManifest(hash));
             const archive = archives.get(hash);
             if (!archive && item.definition.modePackId.startsWith("custom."))
               throw new Error(`Portable module archive is unavailable: ${hash}`);

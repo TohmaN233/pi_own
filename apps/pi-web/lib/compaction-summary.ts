@@ -28,7 +28,7 @@ export function parseCompactionSummary(summary: string): ParsedCompactionSummary
 
   return {
     body: body.trim(),
-    readFiles,
-    modifiedFiles,
+    readFiles: [...new Set(readFiles)],
+    modifiedFiles: [...new Set(modifiedFiles)],
   };
 }

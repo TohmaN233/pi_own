@@ -160,7 +160,6 @@ export function HarnessShell({ children }: { children: ReactNode }) {
 			return;
 		}
 		const selectedSkills = new Set(form.getAll("components").map((value) => String(value)));
-		if (workflow === "teach-back") selectedSkills.add("education.feynman-teach-back");
 		const runtimeMode = workflow === "practice" ? "practice" as const : "student-learn" as const;
 		const draft: HarnessModePackDraft = {
 			version: 1,

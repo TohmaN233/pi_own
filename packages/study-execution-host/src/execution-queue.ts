@@ -255,6 +255,16 @@ export class StudyExecutionQueue {
 	}
 
 	/** Called only by the trusted composition root after safe defaults were actually detected. */
+	/** Global environment mutation fence; the queue owns its schema and status semantics. */
+	activeEnvironmentExecutionCount(): number {
+		const row = this.database
+			.prepare(
+				"SELECT COUNT(*) AS count FROM pi_study_execution_job WHERE status NOT IN ('queued', 'succeeded', 'failed', 'cancelled', 'limit-reached', 'needs-input')",
+			)
+			.get() as { count: number };
+		return row.count;
+	}
+
 	configureTrustedPolicy(input: ExecutionQueuePolicyInput, expectedRevision: number): ExecutionQueuePolicy {
 		const policy = this.validatePolicy(input);
 		return this.transaction(() => {
@@ -342,11 +352,12 @@ export class StudyExecutionQueue {
 	}
 
 	/** Claim and admission are one BEGIN IMMEDIATE transaction, including Host queued -> admitted and resource reservation. */
-	claimNext(coordinatorId: string): QueueClaim | null {
+	claimNext(coordinatorId: string, canStartJob?: (job: ExecutionQueueJob) => boolean): QueueClaim | null {
 		requiredText(coordinatorId, "coordinatorId", 256);
 		return this.transaction(() => {
 			const policy = this.readPolicy();
 			for (const record of this.claimCandidates()) {
+				if (canStartJob && !canStartJob(this.publicJob(record.job))) continue;
 				if (record.job.status === "queued") {
 					if (this.canClaimNewExecution && !this.canClaimNewExecution()) continue;
 					try {

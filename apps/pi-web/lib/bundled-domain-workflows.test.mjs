@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { mkdtemp, writeFile, rm, symlink } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import { createHash } from "node:crypto";
@@ -63,14 +63,77 @@ for(const alreadyReady of [false,true])test(`startup installation works with Pi-
   if(!alreadyReady){p.emitter.emit("pi-caw:host-ready",{session_id:"foreign-session"});await new Promise(resolve=>setImmediate(resolve));assert.equal(calls.length,0);p.emitter.emit("pi-caw:host-ready",{session_id:"selected-session"});}
   await installer.ensureAvailable("selected-session");assert.deepEqual(calls.map(call=>call.operation),["list","install_workflow_package"]);assert.equal(p.messages.length,0);
   await assert.rejects(installer.ensureAvailable("foreign-session"),/exact active session/);
-  installer.dispose();assert.equal(p.emitter.listenerCount("pi-caw:host-ready"),0);p.emitter.emit("pi-caw:host-ready",{session_id:"selected-session"});assert.equal(calls.length,2);
+  await installer.dispose();assert.equal(p.emitter.listenerCount("pi-caw:host-ready"),0);p.emitter.emit("pi-caw:host-ready",{session_id:"selected-session"});assert.equal(calls.length,2);
 });
 
 test("absent bridge and invalid bundle report once without dispatch or startup timeout",async t=>{
   const f=await bundle(t),p=piFixture();let commands=0;p.emitter.on("pi-caw:host-command",()=>commands++);
   const installer=registerBundledDomainWorkflowInstaller(p.pi,[f.entry.id],{directory:f.root});installer.start("session");
   await assert.rejects(installer.ensureAvailable("session"),/bridge is unavailable/);await assert.rejects(installer.ensureAvailable("session"),/bridge is unavailable/);
-  assert.equal(commands,0);assert.equal(p.messages.length,1);installer.dispose();
+  assert.equal(commands,0);assert.equal(p.messages.length,1);await installer.dispose();
   const broken=registerBundledDomainWorkflowInstaller(p.pi,[f.entry.id],{directory:join(f.root,"missing")});broken.start("session");
-  await assert.rejects(broken.ensureAvailable("session"),{code:"ENOENT"});await new Promise(resolve=>setImmediate(resolve));assert.equal(p.messages.length,2);assert.equal(commands,0);broken.dispose();
+  await assert.rejects(broken.ensureAvailable("session"),{code:"ENOENT"});await new Promise(resolve=>setImmediate(resolve));assert.equal(p.messages.length,2);assert.equal(commands,0);await broken.dispose();
+});
+
+function deferred(){let resolve;const promise=new Promise(done=>{resolve=done;});return {promise,resolve};}
+for(const operation of ["list","install_workflow_package"])test(`dispose waits for dispatched ${operation} before fixture teardown and forbids later dispatch`,async t=>{
+  const f=await bundle(t),p=piFixture(),gate=deferred(),dispatched=deferred(),calls=[];
+  p.emitter.on("pi-caw:host-readiness",request=>{request.ready=true;});
+  p.emitter.on("pi-caw:host-command",request=>{
+    calls.push(request.operation);
+    if(request.operation!==operation){request.resolve([]);return;}
+    dispatched.resolve();
+    void gate.promise.then(async()=>{
+      await writeFile(join(f.root,"settled-writer.txt"),"writer settled before teardown");
+      request.resolve(operation==="list"?[]:{workflow:{id:f.entry.id},revision_hash:f.entry.revisionHash});
+    }).catch(request.reject);
+  });
+  const installer=registerBundledDomainWorkflowInstaller(p.pi,[f.entry.id],{directory:f.root});installer.start("session");await dispatched.promise;
+  let deleted=false;
+  const teardown=installer.dispose().then(async()=>{
+    assert.equal(await readFile(join(f.root,"settled-writer.txt"),"utf8"),"writer settled before teardown");
+    await rm(f.root,{recursive:true,force:true});deleted=true;
+  });
+  await Promise.resolve();assert.equal(deleted,false);await readFile(join(f.root,"manifest.json"));
+  p.emitter.emit("pi-caw:host-ready",{session_id:"session"});assert.equal(p.emitter.listenerCount("pi-caw:host-ready"),0);
+  gate.resolve();await teardown;
+  assert.deepEqual(calls,operation==="list"?["list"]:["list","install_workflow_package"]);
+});
+
+test("dispose propagates the exact failure of an already dispatched Host writer",async t=>{
+  const f=await bundle(t),p=piFixture(),dispatched=deferred();let request;
+  p.emitter.on("pi-caw:host-readiness",value=>{value.ready=true;});
+  p.emitter.on("pi-caw:host-command",value=>{request=value;dispatched.resolve();});
+  const installer=registerBundledDomainWorkflowInstaller(p.pi,[f.entry.id],{directory:f.root});installer.start("session");await dispatched.promise;
+  const failure=new Error("Exact Host writer failure"),closed=installer.dispose();
+  request.reject(failure);await assert.rejects(closed,error=>error===failure);
+});
+
+test("local command timeout and bounded shutdown retain the Host owner until its late writer reply",async t=>{
+  const f=await bundle(t),p=piFixture(),dispatched=deferred(),timers=new Map();let nextTimer=0,request;
+  const options={directory:f.root,setTimeout:(callback,milliseconds)=>{assert.equal(milliseconds,120000);const id=++nextTimer;timers.set(id,callback);return id;},clearTimeout:id=>timers.delete(id)};
+  p.emitter.on("pi-caw:host-readiness",value=>{value.ready=true;});
+  p.emitter.on("pi-caw:host-command",value=>{request=value;dispatched.resolve();});
+  const installer=registerBundledDomainWorkflowInstaller(p.pi,[f.entry.id],options);installer.start("session");await dispatched.promise;
+  const invokeDeadline=()=>{const [id,callback]=timers.entries().next().value;timers.delete(id);callback();};
+  invokeDeadline();await assert.rejects(installer.ensureAvailable("session"),/Host command timed out/);
+  const stopped=installer.dispose();invokeDeadline();await assert.rejects(stopped,{code:"BUNDLED_WORKFLOW_STOP_PENDING"});
+  // Retrying shutdown must still see the timed-out command's actual owner.
+  let quiescent=false;const settled=installer.dispose().then(()=>{quiescent=true;});await Promise.resolve();assert.equal(quiescent,false);
+  await writeFile(join(f.root,"late-writer.txt"),"actual Host output after local timeout");request.resolve([]);await settled;
+  assert.equal(quiescent,true);assert.equal(await readFile(join(f.root,"late-writer.txt"),"utf8"),"actual Host output after local timeout");
+  p.emitter.emit("pi-caw:host-ready",{session_id:"session"});assert.equal(timers.size,0);assert.equal(p.messages.length,1);
+});
+
+test("late Host failure after caller and shutdown deadlines remains observable by the next disposal",async t=>{
+  const f=await bundle(t),p=piFixture(),dispatched=deferred(),timers=new Map();let nextTimer=0,request;
+  p.emitter.on("pi-caw:host-readiness",value=>{value.ready=true;});
+  p.emitter.on("pi-caw:host-command",value=>{request=value;dispatched.resolve();});
+  const installer=registerBundledDomainWorkflowInstaller(p.pi,[f.entry.id],{directory:f.root,
+    setTimeout:(callback,milliseconds)=>{assert.equal(milliseconds,120000);const id=++nextTimer;timers.set(id,callback);return id;},clearTimeout:id=>timers.delete(id)});
+  const invokeDeadline=()=>{const [id,callback]=timers.entries().next().value;timers.delete(id);callback();};
+  installer.start("session");await dispatched.promise;invokeDeadline();await assert.rejects(installer.ensureAvailable("session"),/Host command timed out/);
+  const pending=installer.dispose();invokeDeadline();await assert.rejects(pending,{code:"BUNDLED_WORKFLOW_STOP_PENDING"});
+  const exactFailure=new Error("Late exact Host writer failure");request.reject(exactFailure);await Promise.resolve();await Promise.resolve();
+  await assert.rejects(installer.dispose(),error=>error===exactFailure);assert.equal(timers.size,0);
 });

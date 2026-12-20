@@ -1,9 +1,9 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, resolve } from "node:path";
 import { promisify } from "node:util";
 import { resolvePortableNpmInvocation } from "./portable-mode-package-install";
-import { HOST_PLUGIN_VERSIONS, assertHostPluginInstalled, hostPluginDirectory, isHostPluginEnabled, writeHostPluginEnabled, type HostPluginId } from "./host-plugin-settings";
+import { HOST_PLUGIN_VERSIONS, assertHostPluginInstalled, hostPluginDirectory, hostPluginInstallSource, isHostPluginEnabled, writeHostPluginEnabled, type HostPluginId } from "./host-plugin-settings";
 import lockfile from "proper-lockfile";
 import { getAgentDir, getPackageDir } from "@earendil-works/pi-coding-agent";
 
@@ -23,8 +23,8 @@ export async function manageHostPlugin(id: HostPluginId, action: "install" | "re
     const npm = resolvePortableNpmInvocation();
     const appDirectory = dirname(dirname(dirname(getPackageDir())));
     // Our private plugin is shipped with Pi Web; never substitute a registry package.
-    const installSource = id === "pi-caw" ? `file:host-plugins/pi-caw-${HOST_PLUGIN_VERSIONS[id]}.tgz` : `${id}@${HOST_PLUGIN_VERSIONS[id]}`;
-    if (action === "install" && id === "pi-caw" && !existsSync(`${appDirectory}/host-plugins/pi-caw-${HOST_PLUGIN_VERSIONS[id]}.tgz`)) {
+    const installSource = hostPluginInstallSource(id, appDirectory);
+    if (action === "install" && id === "pi-caw" && (!installSource.startsWith("file:") || !existsSync(resolve(appDirectory, installSource.slice(5))))) {
       throw new Error(`Bundled pi-CAW installation archive is missing in ${appDirectory}/host-plugins`);
     }
     const args = action === "install"

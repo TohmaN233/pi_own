@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import type { ExecutionResourceRequest } from "../../../../packages/study-execution-host/src/execution-queue.ts";
 import type { SourceVersion, VisualizationDraft } from "../../../../packages/study-research-host/src/types.ts";
 import type { VisualValidationSpecification } from "../../../../packages/study-research-host/src/visual-validation.ts";
@@ -78,7 +78,7 @@ export function StudyVisualValidation(props: StudyVisualValidationProps) {
 	const [error, setError] = useState("");
 	const [notice, setNotice] = useState("");
 
-	const fetchState = async (signal?: AbortSignal) => {
+	const fetchState = useCallback(async (signal?: AbortSignal) => {
 		const response = await fetch(`/api/study-research/visual-validation?sessionId=${encodeURIComponent(props.sessionId)}&visualizationId=${encodeURIComponent(props.visualization.visualizationId)}`, {
 			cache: "no-store",
 			signal,
@@ -87,7 +87,7 @@ export function StudyVisualValidation(props: StudyVisualValidationProps) {
 		if (!response.ok) throw new Error(value.error || "Unable to load visual validation state");
 		setState(value);
 		setResources((current) => current ?? resourceDefaults(value));
-	};
+	}, [props.sessionId, props.visualization.visualizationId]);
 
 	useEffect(() => {
 		const abort = new AbortController();
@@ -105,7 +105,7 @@ export function StudyVisualValidation(props: StudyVisualValidationProps) {
 			abort.abort();
 			if (timer) clearTimeout(timer);
 		};
-	}, [props.sessionId, props.visualization.visualizationId]);
+	}, [fetchState]);
 
 	useEffect(() => {
 		setSourceIds((selected) => selected.length > 0 || props.sources.length === 0 ? selected : [props.sources[0].sourceId]);

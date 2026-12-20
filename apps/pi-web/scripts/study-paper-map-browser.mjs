@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
 import {mkdirSync,writeFileSync} from 'node:fs';
-import {readFile,writeFile} from 'node:fs/promises';
+import {writeFile} from 'node:fs/promises';
 import {join,resolve} from 'node:path';
 import {createJiti} from 'jiti';
 const directory=resolve('../../.artifacts/study-research/sr-diag'),out=resolve('../../.artifacts/study-research/paper-map-browser');mkdirSync(out,{recursive:true});

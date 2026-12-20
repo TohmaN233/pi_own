@@ -16,6 +16,8 @@ export interface StudyAgentWorkerOptions {
   /** In-process test seam. Production always uses the configured native Pi runtime. */
   createRuntime?: () => Promise<ModelRuntime>;
   openAgent?: typeof openStudyTaskAgent;
+  /** Host startup admission, checked before claiming or mutating a candidate. */
+  canStartSession?: (sessionId: string) => boolean;
 }
 
 /** Drain durable tasks independently of the page and interactive Pi AgentSession. */
@@ -172,7 +174,8 @@ export async function runStudyAgentWorker(options: StudyAgentWorkerOptions) {
     // Otherwise a worker for B could exit behind A and leave B's queue stranded.
     const candidates = queue.listClaimable();
     if (candidates.length === 0) break;
-    const candidate = candidates[0];
+    const candidate = candidates.find(item => options.canStartSession?.(item.sessionId) ?? true);
+    if (!candidate) break;
     const claim = queue.claim(candidate.projectId, candidate.taskId, workerId);
     if (!claim) break; // Another live worker owns the global one-task slot and drains the queue.
     await execute(claim);

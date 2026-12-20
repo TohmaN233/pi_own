@@ -36,6 +36,7 @@ type PiCodingAgentHarnessOptions = {
 	name?: string;
 	model?: PiCodingAgentModelSelection;
 	noTools?: CreateAgentSessionOptions["noTools"];
+	thinkingLevel?: CreateAgentSessionOptions["thinkingLevel"];
 	transformSystemPrompt?: (defaultPrompt: string) => string;
 };
 
@@ -145,7 +146,7 @@ async function runPiCodingAgent<TOutput extends JsonValue>(
 				services,
 				sessionManager,
 				model,
-				thinkingLevel: "off",
+				thinkingLevel: options.thinkingLevel ?? "off",
 				noTools: options.noTools,
 			})
 		).session;

@@ -30,13 +30,13 @@ test("packaged worker starts from an installed node_modules layout without tsx, 
     const env = { ...process.env }; delete env.PI_SKILLS_DIR; delete env.NODE_PATH; delete env.NODE_OPTIONS;
     const result = await execute(process.execPath, [output, "--database", databasePath, "--run-root", join(root, "runs"), "--artifact-dir", join(root, "observations")],
       { cwd: unrelated, env, timeout: 20000, windowsHide: true });
-    const observation = JSON.parse(result.stdout);
+    const observation = JSON.parse(result.stdout.trim().split(/\r?\n/u).at(-1));
     assert.ok(Number.isFinite(Date.parse(observation.observedAt)), "relocated worker must report a valid observation timestamp");
     assert.ok(Math.abs(Date.now() - Date.parse(observation.observedAt)) < 20000);
     assert.deepEqual(observation, { observedAt: observation.observedAt, claimedJobId: null, reconciledJobIds: [] });
     // Native Pi is a declared installed dependency of pi-web. Resolve it through the installed
     // package's node_modules, while the worker code itself remains fully relocated.
-    await symlink(resolve("node_modules"), join(dirname(runtime), "node_modules"), process.platform === "win32" ? "junction" : "dir");
+    await symlink(resolve("apps/pi-web/node_modules"), join(dirname(runtime), "node_modules"), process.platform === "win32" ? "junction" : "dir");
     const agent = await execute(process.execPath, [join(runtime, "packages", "study-agent", "src", "study-agent-worker.mjs"),
       "--database", databasePath, "--project", "empty-project", "--agent-dir", join(root, "agent")], { cwd: unrelated, env, timeout: 20000, windowsHide: true });
     assert.match(agent.stdout, /worker drained/);

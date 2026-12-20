@@ -10,8 +10,8 @@ const { createWebPushNotifier, localeText } = await loadSubject();
 
 function makeEnvironment({
   initialState = null,
-  sessionNames = new Map([["session-1", "My session"]]),
   errorFor = () => null,
+  isSessionVisible = () => false,
 } = {}) {
   let state = initialState;
   let saved = null;
@@ -27,6 +27,7 @@ function makeEnvironment({
     saveState: (s) => { saved = s; },
     generateVapidKeys: () => ({ publicKey: "pub-key", privateKey: "priv-key" }),
     listSessionNames: async () => sessionNames,
+    isSessionVisible,
   };
 
   return {
@@ -46,6 +47,19 @@ const SUB_ZH = {
   keys: { p256dh: "p256dh-zh", auth: "auth-zh" },
   locale: "zh-CN",
 };
+
+test("completion push skips the browser viewing this session, but still alerts other devices and sessions", async () => {
+  const { notifier, sent } = makeEnvironment({
+    isSessionVisible: (endpoint, sessionId) => endpoint === SUB_EN.endpoint && sessionId === "session-1",
+  });
+  notifier.addSubscription(SUB_EN);
+  notifier.addSubscription(SUB_ZH);
+  await notifier.notifySessionComplete("session-1");
+  assert.deepEqual(sent.map(({ subscription }) => subscription.endpoint), [SUB_ZH.endpoint]);
+  sent.length = 0;
+  await notifier.notifySessionComplete("session-2");
+  assert.equal(sent.length, 2);
+});
 
 test("generates and persists VAPID keys when no state exists", () => {
   const { notifier, getSaved } = makeEnvironment();
@@ -95,7 +109,7 @@ test("notifySessionComplete sends localized payloads with the session name", asy
   notifier.addSubscription(SUB_EN);
   notifier.addSubscription(SUB_ZH);
 
-  await notifier.notifySessionComplete("session-1");
+  await notifier.notifySessionComplete("session-1", "My session");
 
   assert.equal(sent.length, 2);
   const en = sent.find((s) => s.subscription.endpoint === SUB_EN.endpoint);
@@ -115,7 +129,7 @@ test("notifySessionComplete sends localized payloads with the session name", asy
 });
 
 test("notifySessionComplete falls back to the localized generic title", async () => {
-  const { notifier, sent } = makeEnvironment({ sessionNames: new Map() });
+  const { notifier, sent } = makeEnvironment();
   notifier.addSubscription(SUB_ZH);
 
   await notifier.notifySessionComplete("unknown-session");
@@ -143,7 +157,24 @@ test("notifySessionComplete prunes subscriptions dropped by the push service", a
 });
 
 test("localeText falls back to English for unknown locales", () => {
+  assert.equal(localeText("zh-TW", "taskFinished"), "任務已完成。");
+  assert.equal(localeText("zh-TW", "sessionComplete"), "工作階段已完成");
   assert.equal(localeText("zh-CN", "taskFinished"), "任务已完成。");
   assert.equal(localeText("ja", "taskFinished"), "Task finished.");
   assert.equal(localeText("en", "sessionComplete"), "Session complete");
+});
+
+test("push requests immediate delivery with a long TTL", async () => {
+  const { PUSH_OPTIONS } = await loadSubject();
+
+  // iOS may defer non-high-urgency pushes to an arbitrary later window.
+  assert.equal(PUSH_OPTIONS.urgency, "high");
+  assert.equal(PUSH_OPTIONS.TTL, 2419200);
+});
+
+test("vapidSubject defaults to a valid https URL, not mailto:localhost", async () => {
+  const { vapidSubject } = await loadSubject();
+  const subject = vapidSubject();
+  assert.doesNotMatch(subject, /@localhost$/);
+  assert.ok(subject.startsWith("https://") || subject.startsWith("mailto:"), subject);
 });

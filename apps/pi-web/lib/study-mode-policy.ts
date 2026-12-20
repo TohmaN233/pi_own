@@ -1,16 +1,17 @@
 import type { ResourceSnapshot } from "../../../packages/harness-contracts/src/index.ts";
 import { portableModuleProfileIds } from "../../../packages/mode-pack-host/src/index.ts";
-import { activePortableModePackageForSnapshot } from "./portable-mode-pack-registry";
+import { activePortableModePackageManifestForSnapshot } from "./portable-mode-pack-registry";
 import { studyModePhase } from "./study-mode-phase";
 export { STUDY_MODE_ID, RESEARCH_MODE_ID, studyModePhase } from "./study-mode-phase";
 
 
 /** Resolve an installed module by verified package identity, rather than by
  * the local name chosen during import. A same-named unrelated mode is never
- * granted the Study capability boundary. */
+ * granted the Study capability boundary. Classification reads only hash-bound
+ * metadata; inventory and activation verify payload files before execution. */
 export function studyModePhaseForSnapshot(snapshot: Pick<ResourceSnapshot, "profileId" | "packageContentHash">): "study" | "research" | null {
   if (!snapshot.packageContentHash) return studyModePhase(snapshot.profileId);
-  const archive = activePortableModePackageForSnapshot(snapshot);
+  const archive = activePortableModePackageManifestForSnapshot(snapshot);
   if (archive?.runtimeAssets?.find((asset) => asset.kind === "harness")?.id !== "study-research") return null;
   const layout = portableModuleProfileIds(archive, snapshot.profileId);
   if (!layout || !layout.profileIds.includes(snapshot.profileId)) return null;

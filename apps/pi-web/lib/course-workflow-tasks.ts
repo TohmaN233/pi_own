@@ -1,16 +1,20 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, open, readFile, readdir, rename, realpath, lstat, rm } from "node:fs/promises";
-import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { copyFile, mkdir, open, readFile, readdir, realpath, lstat, rm } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { createCourseWorkflowDomain, courseWorkflowToolContracts, COURSE_WORKFLOW_TOOL_IDENTITIES, type CourseWorkflowDomainOptions, type CourseWorkflowBroker } from "./course-workflow-domain";
+import { assertPageRepairWorkflow } from "./course-page-repair-admission";
+import { readPrivateFile, writePrivateFileAtomic } from "./atomic-file";
 import { getCourseBuilderHost, courseBuilderSessionCwd } from "./course-builder-service";
 import type { CourseBuilderSnapshot } from "../../../packages/course-builder-host/src/index.ts";
 import { completeCourseRevisionTasks } from "./course-builder-revisions";
 import { readChatAttachmentSource } from "./chat-attachments";
 import { assignmentOutputDirectory, listAssignmentAssets } from "./course-builder-assignment-assets";
-import { courseMaterialRoots } from "./course-builder-material-library";
+import { addCourseMaterial, courseMaterialRoots } from "./course-builder-material-library";
 import { courseWorkflowStartState, courseWorkflowStartError, courseWorkflowLaunchCanRetry, resetRefusedCourseWorkflowLaunch, dispatchCourseWorkflowLaunch, observeCourseWorkflowLaunch, type CourseWorkflowLaunchRecord } from "./course-workflow-launch-state";
 import { COURSE_PRODUCTION_WORKFLOW_ID, COURSE_PRODUCT_DEFINITIONS, type CourseWorkflowProductAction } from "./course-production-policy";
+import { prepareCourseWorkflowQualityBinding, type CourseWorkflowQualitySelection, type CourseWorkflowReviewerSelection } from "./course-workflow-quality-selection";
+import { reconcileCourseWorkflowQualityRetention } from "./course-workflow-quality-retention";
 export type { CourseWorkflowProductAction } from "./course-production-policy";
 
 export const COURSE_WORKFLOW_DEFINITIONS = COURSE_PRODUCT_DEFINITIONS;
@@ -20,7 +24,7 @@ export function courseWorkflowTaskDefinition(workflowId: unknown = "course-lesso
   const id = workflowId as CourseWorkflowId;
   return { workflowId: id, kind: COURSE_WORKFLOW_DEFINITIONS[id].kind };
 }
-export type CourseWorkflowPrepareInput = { productAction?: CourseWorkflowProductAction; workflowId?: CourseWorkflowId; target: CourseWorkflowDomainOptions["target"]; materialIds?: string[]; attachmentIds?: string[]; baselineTaskId?: string; discardBaseline?: boolean; task: string };
+export type CourseWorkflowPrepareInput = { productAction?: CourseWorkflowProductAction; workflowId?: CourseWorkflowId; target: CourseWorkflowDomainOptions["target"]; materialIds?: string[]; attachmentIds?: string[]; baselineTaskId?: string; discardBaseline?: boolean; task: string; qualityReview?: CourseWorkflowQualitySelection; qualityReviewer?: CourseWorkflowDomainOptions["qualityReviewer"] };
 /** The Host binds exactly one course, Assignment, existing lesson or semester slot. */
 export function selectCourseWorkflowTask(snapshot: CourseBuilderSnapshot, input: CourseWorkflowPrepareInput) {
   if (input.productAction && input.workflowId && input.productAction !== input.workflowId) throw new Error("Conflicting Course production selections");
@@ -47,10 +51,12 @@ export function selectCourseWorkflowTask(snapshot: CourseBuilderSnapshot, input:
   return { ...definition, target, attachmentIds, week: slot.week, session: slot.session, materialIds: input.materialIds ?? (definition.workflowId === "course-slide-revision" ? [] : slot.materialIds) };
 }
 
-type TaskRecord = Pick<CourseWorkflowDomainOptions, "sessionId" | "cwd" | "taskId" | "target" | "materialIds" | "taskDirectory" | "kind" | "production" | "outputDirectory" | "materialRoot" | "baselineFiles" | "repairBaselineFiles" | "attachmentIds" | "attachmentSources"> & CourseWorkflowLaunchRecord & {
+type TaskRecord = Pick<CourseWorkflowDomainOptions, "sessionId" | "cwd" | "taskId" | "target" | "materialIds" | "taskDirectory" | "kind" | "production" | "outputDirectory" | "materialRoot" | "baselineFiles" | "repairBaselineFiles" | "attachmentIds" | "attachmentSources" | "qualityReviewer" | "recoveryDraft"> & CourseWorkflowLaunchRecord & {
   version: 1; projectId: string; task: string; createdAt: string;
   workflowId?: CourseWorkflowId | typeof COURSE_PRODUCTION_WORKFLOW_ID;
   productAction?: CourseWorkflowProductAction; baselineTaskId?: string;
+  qualityEvolutionContext?: { project: string; domain: string };
+  selection?: CourseWorkflowReviewerSelection;
   commitRequestId?: string; compileRequestId?: string; workflowRevision?: string; processCleanedAt?: string;
   refusalDiscardedAt?: string; previousRefusalCleanupAt?: string; workspaceCleanedAt?: string;
 };
@@ -67,7 +73,7 @@ export function courseWorkflowTaskInputs(record: Pick<TaskRecord, "workflowId" |
     ...(definition.workflowId === "course-slide-revision" ? { changeRequest: record.task, format: "tex", documentKind: "beamer" } : { task: record.task }) };
 }
 type Domain = ReturnType<typeof createCourseWorkflowDomain>;
-export type CourseWorkflowControl = (operation: "list" | "run" | "get" | "cancel" | "cleanup_run_history" | "run_retention", args: Record<string, unknown>) => Promise<unknown>;
+export type CourseWorkflowControl = (operation: "list" | "run" | "get" | "inspect_run" | "cancel" | "cleanup_run_history" | "run_retention", args: Record<string, unknown>) => Promise<unknown>;
 declare global {
   var __piCourseWorkflowTasks: Map<string, { record: TaskRecord; domain: Domain }> | undefined;
   var __piCourseWorkflowControls: Map<string, CourseWorkflowControl> | undefined;
@@ -99,7 +105,26 @@ function taskView(record: TaskRecord) {
     started: courseWorkflowStartState(record) === "confirmed", startIntentAt: record.startIntentAt, startConfirmedAt: record.startConfirmedAt,
     legacyStartRecord: record.legacyStartRecord || Boolean(record.runId && record.startState === undefined),
     startError: record.startError === undefined ? undefined : courseWorkflowStartError(record.startError), startLookupError: record.startLookupError,
-    workspaceCleanedAt: record.workspaceCleanedAt };
+    workspaceCleanedAt: record.workspaceCleanedAt, ...(record.recoveryDraft ? { recoveryOf: { taskId:record.recoveryDraft.origin.taskId, runId:record.recoveryDraft.origin.runId,
+      sourceSha256:record.recoveryDraft.origin.sourceSha256, recoveredSha256:record.recoveryDraft.sha256, repair:record.recoveryDraft.repair ?? null } } : {}) };
+}
+/** The Codes list reads registered course materials, not the task directory. */
+async function publishCompletedRmd(record: TaskRecord) {
+  const host = getCourseBuilderHost();
+  const snapshot = host.getSnapshotForSession(record.sessionId);
+  if (!snapshot) throw new Error("Course project is unavailable while publishing the Rmd");
+  const roots = record.materialRoot ? [record.materialRoot] : courseMaterialRoots(host, record.sessionId);
+  if (roots.length !== 1) throw new Error("Rmd publication requires one selected course material folder");
+  const root = await realpath(roots[0]);
+  const sources = join(record.taskDirectory, "sources");
+  let names: string[];
+  try { names = (await readdir(sources)).filter(name => name.toLowerCase().endsWith(".rmd")); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return; throw error; }
+  if (names.length === 0) return;
+  if (names.length !== 1) throw new Error("Rmd publication requires exactly one sources/*.Rmd");
+  const destination = join(root, names[0]);
+  await copyFile(join(sources, names[0]), destination);
+  await addCourseMaterial(host, record.sessionId, { path: destination }, snapshot.project.revision);
 }
 /** Working copies under the private task directory are not the official course record. */
 export async function removeRecordedCourseWorkspace(record: TaskRecord) {
@@ -119,16 +144,50 @@ export async function removeRecordedCourseWorkspace(record: TaskRecord) {
   await saveTask(record);
 }
 async function saveTask(record: TaskRecord) {
-  const path = join(root(record.cwd, record.projectId), record.taskId, "host-task.json"), temporary = `${path}.${randomUUID()}.tmp`;
-  const handle = await open(temporary, "wx");
-  try { await handle.writeFile(JSON.stringify(record)); await handle.sync(); } finally { await handle.close(); }
-  await rename(temporary, path);
+  const path = join(root(record.cwd, record.projectId), record.taskId, "host-task.json");
+  try {
+    await writePrivateFileAtomic(path, JSON.stringify(record));
+  } catch (error) {
+    console.error("[course-workflow] failed to persist task", { taskId: record.taskId, code: (error as NodeJS.ErrnoException).code, error });
+    throw error;
+  }
 }
 
 type WorkflowRow = { id: string; status: string; enabled: boolean; revision_hash: string; validation: { valid: boolean; errors?: unknown[] } };
+/** Inspect only the catalog-selected immutable revision, before allocating any Run intent.
+ * metadata validates its source hash without loading resources or enumerating history. */
+async function courseWorkflowRequiresQualityReview(revision: string, kind: CourseWorkflowDomainOptions["kind"]) {
+  // The shared migration inserts review only in the deck branch (018/020),
+  // while the same production graph still serves all other Course products.
+  if (kind !== "deck") return false;
+  const [{ WorkflowStore }, { resolveStateDirectory }] = await Promise.all([
+    import("pi-caw/core/workflow-store.mjs"), import("pi-caw/lib/settings.mjs"),
+  ]);
+  const store = new WorkflowStore(join(resolveStateDirectory(getAgentDir(), process.env), "workflows"));
+  const snapshot = await store.metadata(COURSE_PRODUCTION_WORKFLOW_ID, revision);
+  return snapshot.workflow.nodes.some((node: { executor?: { kind?: string; tool?: string } }) =>
+    node.executor?.kind === "tool" && node.executor.tool === "course_artifact_review");
+}
+export async function assertCourseWorkflowQualityAdmission(revision: string, kind: CourseWorkflowDomainOptions["kind"], reviewer: CourseWorkflowDomainOptions["qualityReviewer"]) {
+  if (await courseWorkflowRequiresQualityReview(revision,kind) && (!reviewer?.provider?.trim() || !reviewer.id?.trim() || !reviewer.thinkingLevel?.trim()
+    || !/^[a-f0-9]{64}$/u.test(reviewer.modelSha256))) throw Object.assign(new Error(
+    "This Course production Workflow requires a task-frozen reviewer. Prepare the task again with qualityReview.providerId set to an existing enabled, bound reviewer Provider from pi-CAW settings; the Host resolves its model and fingerprint. No Run or model call has started.",
+  ), { code: "COURSE_QUALITY_REVIEWER_REQUIRED", details: { workflow_id: COURSE_PRODUCTION_WORKFLOW_ID, revision_hash: revision, phase: "before_run_intent" } });
+}
+export async function assertCourseWorkflowRecoveryAdmission(revision: string, required: boolean) {
+  if (!required) return;
+  const [{ WorkflowStore }, { resolveStateDirectory }, { assertInterruptedDeckRecoveryWorkflow }] = await Promise.all([
+    import("pi-caw/core/workflow-store.mjs"), import("pi-caw/lib/settings.mjs"), import("./course-recovery-admission"),
+  ]);
+  const store = new WorkflowStore(join(resolveStateDirectory(getAgentDir(), process.env), "workflows"));
+  const snapshot = await store.metadata(COURSE_PRODUCTION_WORKFLOW_ID, revision);
+  assertPageRepairWorkflow(snapshot.workflow, {allowed_paths:["."]});
+  assertInterruptedDeckRecoveryWorkflow(snapshot.workflow);
+}
 export async function listCourseWorkflowTasks(sessionId: string) {
   await restoreCourseWorkflowTasks(sessionId, await courseBuilderSessionCwd(sessionId));
-  if([...tasks().values()].some(item=>item.record.sessionId===sessionId && item.record.runId && !item.record.processCleanedAt))await cleanupCourseWorkflowTasks(sessionId,false);
+  // Listing and starting work must not depend on a separate destructive history
+  // maintenance job. Explicit cleanup still reports any ownership or I/O error.
   const rows = await controlFor(sessionId)("list", {});
   if (!Array.isArray(rows)) throw new Error("pi-CAW returned an invalid Workflow catalog");
   const workflow = rows.find((item: WorkflowRow) => item.id === COURSE_PRODUCTION_WORKFLOW_ID) as WorkflowRow | undefined;
@@ -217,6 +276,8 @@ export async function startCourseWorkflowTask(sessionId: string, taskId: string)
     const catalog = await listCourseWorkflowTasks(sessionId);
     const workflow = catalog.workflow;
     if (!workflow.ready || !workflow.revision) throw new Error(workflow.disabledReason ?? "Workflow is not Ready");
+    await assertCourseWorkflowQualityAdmission(workflow.revision, record.kind, record.qualityReviewer);
+    await assertCourseWorkflowRecoveryAdmission(workflow.revision, Boolean(record.recoveryDraft));
     if (definition.workflowId === "course-slide-revision") {
       const snapshot = getCourseBuilderHost().getSnapshotForSession(sessionId);
       if (!snapshot) throw new Error("Course project unavailable");
@@ -243,14 +304,185 @@ export async function startCourseWorkflowTask(sessionId: string, taskId: string)
   } finally { starting.delete(taskId); }
 }
 
+type RunStateNode = { status: string; error?: unknown; output?: Record<string, unknown> };
+type RunLoopRound = { round: number; nodes?: Record<string, RunStateNode> };
 type RunState = { run_id: string; main_actor: string; workflow_id: string; inputs: { taskId?: string }; permissions: { workspace: string };
-  status: string; updated_at: string; error?: unknown; nodes: Record<string, { status: string; error?: unknown; output?: Record<string, unknown> }> };
+  status: string; updated_at: string; error?: unknown;
+  nodes: Record<string, RunStateNode>;
+  loops?: Record<string, { rounds?: RunLoopRound[] }> };
 async function exactRun(sessionId: string, record: TaskRecord) {
   if (!record.runId) throw new Error("This task has not started a Run");
   const state = await controlFor(sessionId)("get", { run_id: record.runId }) as RunState;
   if (!state || state.run_id !== record.runId || state.main_actor !== sessionId || state.workflow_id !== (record.workflowId ?? recordDefinition(record).workflowId)
     || state.inputs?.taskId !== record.taskId || resolve(state.permissions?.workspace ?? "") !== resolve(record.taskDirectory)) throw new Error("Course Workflow Run binding differs from its private Host task");
   return state;
+}
+
+/** Resume a closed, incomplete new-deck attempt through a fresh Host-bound task. */
+export async function prepareInterruptedDeckRecovery(sessionId: string, originalTaskId: string) {
+  await restoreCourseWorkflowTasks(sessionId, await courseBuilderSessionCwd(sessionId));
+  const starting = globalThis.__piCourseWorkflowStarting ??= new Set<string>(), lock = `recovery:${originalTaskId}`;
+  if (starting.has(lock)) throw new Error("This interrupted Course task is already being recovered");
+  starting.add(lock);
+  try {
+    const previous = taskFor(sessionId, originalTaskId), old = previous.record;
+    if (recordDefinition(old).workflowId !== "course-beamer-deck" || old.kind !== "deck" || !old.runId || old.workspaceCleanedAt)
+      throw new Error("Select an exact retained interrupted Beamer creation task");
+    const [{ selectInterruptedDeckDraft, readInterruptedDeckSource, preflightInterruptedDeck, interruptedDeckRecoveryTaskId, publishInterruptedRecoveryRecord },
+      { splitDeckFrames }, { compileLatexDocument }, { referencedSelectedAssetIds }] = await Promise.all([
+      import("./course-draft-recovery"), import("./course-page-repair"), import("../../../packages/course-builder-host/src/index.ts"), import("./course-workflow-domain"),
+    ]);
+    const inspected = await controlFor(sessionId)("inspect_run", { run_id:old.runId, node_id:"activity_055" });
+    const selected = selectInterruptedDeckDraft(inspected, {runId:old.runId,sessionId,nodeId:"activity_055"});
+    const taskId = interruptedDeckRecoveryTaskId(old.runId, selected);
+    const existing = tasks().get(taskId);
+    if (existing) {
+      const origin = existing.record.recoveryDraft?.origin;
+      if (existing.record.sessionId !== sessionId || origin?.taskId !== old.taskId || origin.runId !== old.runId
+        || origin.attemptId !== selected.attemptId || origin.toolCallId !== selected.toolCallId || origin.sourceSha256 !== selected.sha256)
+        throw new Error("The deterministic recovery task is bound to different evidence");
+      return {...taskView(existing.record), recoveryPrepared:true};
+    }
+    const catalog = await listCourseWorkflowTasks(sessionId), workflow = catalog.workflow;
+    if (!workflow.ready || !workflow.revision) throw new Error(workflow.disabledReason ?? "Workflow is not Ready for recovery");
+    await assertCourseWorkflowQualityAdmission(workflow.revision,"deck",old.qualityReviewer);
+    await assertCourseWorkflowRecoveryAdmission(workflow.revision,true);
+    const state = await exactRun(sessionId, old), planned = state.nodes.activity_050?.output?.result as { framePlan?: unknown; requiresNewExecution?: unknown } | undefined;
+    if (state.status !== "failed" || state.nodes.activity_055?.status !== "failed" || state.nodes.activity_050?.status !== "succeeded"
+      || !planned || planned.requiresNewExecution !== false || !Array.isArray(planned.framePlan) || !planned.framePlan.length || planned.framePlan.length > 40)
+      throw new Error("Recovery requires the exact stopped deck author and a retained symbolic-only completed plan");
+    const frameOutline = planned.framePlan.map(item => {
+      const title = item && typeof item === "object" ? (item as {title?:unknown}).title : undefined;
+      if (typeof title !== "string" || !title.trim() || title.length > 4096) throw new Error("The retained frame plan has an invalid title");
+      return title;
+    });
+    const host = getCourseBuilderHost(), snapshot = host.getSnapshotForSession(sessionId);
+    const targetLessonId = "lessonId" in old.target ? old.target.lessonId : undefined;
+    const lesson = snapshot && targetLessonId ? snapshot.lessonPlans.find(item => item.lessonPlanId === targetLessonId) : undefined;
+    if (!snapshot || snapshot.project.projectId !== old.projectId || !lesson || lesson.status !== "approved"
+      || snapshot.decks.some(item => item.lessonPlanId === lesson.lessonPlanId) || !old.qualityReviewer
+      || previous.domain.contextBinding().sha256 !== old.production?.bindingSha256)
+      throw new Error("The course, approved lesson, reviewer or original task binding changed since the interrupted Run");
+    if (process.env.PI_COURSE_BUILDER_TRUSTED_TEX !== "1") throw new Error("The Host TeX compiler is disabled; recovery cannot verify the draft");
+    const source = await readInterruptedDeckSource(old.taskDirectory, selected);
+    const refs = referencedSelectedAssetIds(source.text, old.materialIds);
+    const assets = refs.map(id => {
+      const material = host.getMaterial(sessionId,id), extension = /[.](png|jpe?g|pdf)$/iu.exec(material.name)?.[1]?.toLowerCase();
+      if (!extension) throw new Error(`Recovered deck asset ${id} has no supported file extension`);
+      return {path:`assets/${id}.${extension}`,bytes:host.getMaterialBytes(sessionId,id),contentHash:material.sourceHash};
+    });
+    const preflight = await preflightInterruptedDeck(source.text, text => compileLatexDocument({
+      source:text, sourceHash:`sha256:${createHash("sha256").update(text).digest("hex")}`, documentKind:"beamer", passes:1,
+      compiler:process.env.PI_XELATEX_PATH, assets,
+    }));
+    if (splitDeckFrames(preflight.source).frames.length !== frameOutline.length) throw new Error("The retained draft and completed frame plan have different page boundaries");
+    const latest = await exactRun(sessionId, old);
+    if (latest.status !== "failed" || latest.nodes.activity_055?.status !== "failed" || previous.domain.contextBinding().sha256 !== old.production?.bindingSha256)
+      throw new Error("The interrupted Run or course binding changed during recovery preflight");
+    await readInterruptedDeckSource(old.taskDirectory, selected);
+    const taskDirectory = join(dirname(old.taskDirectory),taskId), privateRoot = root(old.cwd,old.projectId);
+    for (const parent of [dirname(taskDirectory), privateRoot]) if (resolve(await realpath(parent)) !== resolve(parent) || (await lstat(parent)).isSymbolicLink())
+      throw new Error("The recovery task parent contains a filesystem link");
+    await mkdir(join(taskDirectory,"sources"),{recursive:true});
+    for (const directory of [taskDirectory,join(taskDirectory,"sources")]) if (resolve(await realpath(directory)) !== resolve(directory) || (await lstat(directory)).isSymbolicLink())
+      throw new Error("The recovery task directory contains a filesystem link");
+    const writeExact = async (path: string, bytes: Buffer) => {
+      try { const handle = await open(path,"wx"); try {await handle.writeFile(bytes);await handle.sync();} finally {await handle.close();} }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+        const info = await lstat(path);
+        if (!info.isFile() || info.isSymbolicLink() || info.nlink !== 1 || resolve(await realpath(path)) !== resolve(path) || !(await readFile(path)).equals(bytes))
+          throw new Error("Existing recovery staging bytes do not match the exact verified source");
+      }
+    };
+    const draftPath = "sources/recovered.tex", recoveredBytes = Buffer.from(preflight.source,"utf8"), recoveredSha = createHash("sha256").update(recoveredBytes).digest("hex");
+    await writeExact(join(taskDirectory,draftPath),recoveredBytes);
+    const logBytes = Buffer.from(preflight.auditLog,"utf8"), logSha = createHash("sha256").update(logBytes).digest("hex");
+    const recoveryDraft: NonNullable<CourseWorkflowDomainOptions["recoveryDraft"]> = { path:draftPath, sha256:recoveredSha, bytes:recoveredBytes.length,
+      title:lesson.title, frameOutline, preflightLogSha256:logSha, origin:{taskId:old.taskId,runId:old.runId,nodeId:"activity_055",attemptId:selected.attemptId,resultEntryId:selected.resultEntryId,
+        toolCallId:selected.toolCallId,sourcePath:selected.path,sourceSha256:selected.sha256}, ...(preflight.repair ? {repair:preflight.repair} : {}) };
+    const record: TaskRecord = {version:1,sessionId,cwd:old.cwd,taskId,taskDirectory,projectId:old.projectId,kind:"deck",workflowId:COURSE_PRODUCTION_WORKFLOW_ID,
+      productAction:"course-beamer-deck",production:{action:"course-beamer-deck",operation:"new",discardBaseline:false},target:structuredClone(old.target),
+      materialIds:[...old.materialIds],materialRoot:old.materialRoot,attachmentIds:old.attachmentIds,attachmentSources:old.attachmentSources,
+      qualityReviewer:structuredClone(old.qualityReviewer),qualityEvolutionContext:old.qualityEvolutionContext,selection:old.selection,
+      recoveryDraft,task:old.task,createdAt:new Date().toISOString()};
+    const domain = domainFor(record); record.production!.bindingSha256 = domain.contextBinding().sha256;
+    const saved = await publishInterruptedRecoveryRecord(privateRoot,taskId,record,preflight.auditLog);
+    tasks().set(taskId,{record:saved,domain:domainFor(saved)});
+    console.info("[course-workflow] interrupted draft verified", {sessionId,taskId,sourceTaskId:old.taskId,runId:old.runId,attemptId:selected.attemptId,sourceSha256:selected.sha256,recoveredSha256:recoveredSha,repair:preflight.repair?.code ?? null,logSha256:logSha});
+    return {...taskView(saved),recoveryPrepared:true};
+  } finally {starting.delete(lock);}
+}
+
+/** A repeated request observes the same recovery task instead of starting a second Run. */
+export async function resumeInterruptedDeckTask(sessionId: string, originalTaskId: string) {
+  const prepared = await prepareInterruptedDeckRecovery(sessionId,originalTaskId);
+  const record = taskFor(sessionId,prepared.taskId).record;
+  if (courseWorkflowStartState(record) === "confirmed") return {...taskView(record),recoveryPrepared:true};
+  return startCourseWorkflowTask(sessionId,prepared.taskId);
+}
+
+/** Read one explicitly selected task for an independent course review. No restoration,
+ * publication, reconciliation, transcript lookup or directory enumeration occurs here. */
+export async function readCourseWorkflowQualityEvidence(sessionId: string, taskId: string, deckId: string) {
+  const task = tasks().get(taskId);
+  if (!task) return { status: "unavailable" as const, taskId, reason: "Exact task is not registered in this Host; no task/history scan was performed." };
+  const { record } = taskFor(sessionId, taskId);
+  const snapshot = getCourseBuilderHost().getSnapshotForSession(sessionId);
+  const deck = snapshot?.decks.find(item => item.deckId === deckId);
+  const lesson = snapshot?.lessonPlans.find(item => item.lessonPlanId === deck?.lessonPlanId);
+  const target = record.target;
+  if (!deck || !lesson || record.projectId !== deck.projectId || !("lessonId" in target && target.lessonId === lesson.lessonPlanId
+    || "week" in target && target.week === lesson.week && target.session === lesson.session)) throw new Error("Quality evidence task belongs to a different course or lesson");
+  if (!record.runId || record.workspaceCleanedAt) return { status: "unavailable" as const, taskId, reason: "Exact task has no retained Run workspace." };
+  const state = await exactRun(sessionId, record);
+  const artifacts: Record<string, unknown>[] = [];
+  for (const [nodeId, node] of Object.entries(state.nodes)) {
+    const output = node.output;
+    if (node.status !== "succeeded" || output?.taskId !== taskId || output.succeeded !== true) continue;
+    for (const candidate of Array.isArray(output.artifacts) ? output.artifacts : [output]) {
+      if (!candidate || typeof candidate !== "object") continue;
+      const artifact = candidate as Record<string, unknown>;
+      if (artifact.format !== "rmd" || artifact.succeeded !== true || !artifact.log || !artifact.preflight) continue;
+      const binding = artifact.binding as Record<string, unknown> | undefined;
+      if (artifact.taskId !== taskId || binding?.taskId !== taskId || binding.projectId !== record.projectId || binding.lessonId !== lesson.lessonPlanId) throw new Error("Rmd execution receipt differs from the exact task/lesson binding");
+      artifacts.push({ nodeId, receipt: artifact });
+    }
+  }
+  if (!artifacts.length) {
+    const action = record.productAction ?? record.production?.action;
+    const deckRoute = record.kind === "deck" || action === "course-beamer-deck" || action === "course-slide-revision";
+    if (deckRoute) return { status: "not-applicable" as const, taskId, reason: "This task did not take an Rmd execution route; absence of Rmd output is expected and is not missing computational evidence." };
+    return { status: "unavailable" as const, taskId, reason: "Exact Run has no successful Rmd execution receipt (source-only outputs do not establish execution)." };
+  }
+  if (artifacts.length > 8) throw new Error("Quality evidence exceeds eight Rmd execution receipts");
+  const physicalRoot = await realpath(record.taskDirectory);
+  let totalBytes = 0;
+  const readRef = async (value: unknown) => {
+    if (!value || typeof value !== "object") throw new Error("Rmd receipt is missing a file reference");
+    const ref = value as {path?: unknown; sha256?: unknown; bytes?: unknown};
+    if (typeof ref.path !== "string" || typeof ref.sha256 !== "string" || !/^[a-f0-9]{64}$/u.test(ref.sha256)) throw new Error("Rmd receipt has an invalid file reference");
+    const physical = await realpath(ref.path), scope = relative(physicalRoot, physical);
+    if (!scope || scope === ".." || scope.startsWith(`..${sep}`) || isAbsolute(scope)) throw new Error("Rmd receipt file escapes the exact task workspace");
+    const info = await lstat(physical);
+    if (!info.isFile() || info.size > 2097152 || (totalBytes += info.size) > 8388608) throw new Error("Rmd review evidence exceeds its file/input bound");
+    const bytes = await readFile(physical);
+    if (createHash("sha256").update(bytes).digest("hex") !== ref.sha256 || typeof ref.bytes === "number" && bytes.length !== ref.bytes) throw new Error("Rmd review evidence changed after its execution receipt");
+    return { path: ref.path, sha256: ref.sha256, bytes: bytes.length, text: bytes.toString("utf8") };
+  };
+  try {
+    const executions = [];
+    for (const artifact of artifacts) {
+      const receipt = artifact.receipt as Record<string, unknown>;
+      const source = await readRef(receipt.source), output = await readRef(receipt.output), log = await readRef(receipt.log), preflight = await readRef(receipt.preflight);
+      const executionError = /^(?:##\s*Error(?: in|:)|Error in |Execution halted)/mu.test(`${output.text}\n${log.text}`);
+      executions.push({ ...artifact, source, output, log, preflight, executionError });
+    }
+    return { status: "available" as const, taskId, runId: state.run_id, origin: "Exact earlier task execution for this lesson; current teacher text may differ.", executions };
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    return { status: "unavailable" as const, taskId, reason: "Exact execution receipt files were cleaned or removed; no substitute was searched." };
+  }
 }
 /** Projection runs only after exact Run reconciliation, outside the domain broker's mutation/effect boundary. */
 export function courseWorkflowRevisionEvidence(record: Pick<TaskRecord,"taskId"|"workflowId"|"productAction"|"target"|"projectId">, state: Pick<RunState,"status"|"nodes">, snapshot: CourseBuilderSnapshot | null) {
@@ -281,9 +513,18 @@ export async function statusCourseWorkflowTask(sessionId: string, taskId: string
   if (!record.runId) return { ...taskView(record), run: null, files: [], teacherReviewPending: true };
   const state = await observeCourseWorkflowLaunch(record, () => exactRun(sessionId, record), saveTask);
   if (!state) return { ...taskView(record), run: null, files: [], teacherReviewPending: true };
+  const qualityLessonTarget = "lessonId" in record.target ? { lessonId: record.target.lessonId }
+    : "week" in record.target ? { week: record.target.week, session: record.target.session } : undefined;
+  const qualityRetention = record.qualityReviewer ? await reconcileCourseWorkflowQualityRetention({
+    agentDir: getAgentDir(), cwd: record.cwd, projectId: record.projectId, sessionId,
+    taskId: record.taskId, runId: state.run_id, workflowId: state.workflow_id, runStatus: state.status,
+    nodes: state.nodes, loops: state.loops, lessonTarget: qualityLessonTarget, evolutionContext: record.qualityEvolutionContext,
+  }) : undefined;
+  const qualityRetentionFields = qualityRetention ? { qualityRetention } : {};
   const revisionReconciliation = courseWorkflowRevisionEvidence(record,state,getCourseBuilderHost().getSnapshotForSession(sessionId));
   if (revisionReconciliation.status === "verified") completeCourseRevisionTasks(sessionId,{action:revisionReconciliation.action},revisionReconciliation.saved,record.taskId);
   if (record.workspaceCleanedAt) return { ...taskView(record), teacherReviewPending: true, workspaceCleaned: true, files: [],
+    ...qualityRetentionFields,
     run: { runId: state.run_id, status: state.status, updatedAt: state.updated_at, error: state.error,
       nodes: Object.entries(state.nodes).map(([id,node]) => ({ id, status: node.status, error: node.error })) } };
   const kind = recordDefinition(record).kind;
@@ -291,8 +532,9 @@ export async function statusCourseWorkflowTask(sessionId: string, taskId: string
     ? revisionReconciliation.status === "verified"
     : Object.values(state.nodes).some(node => node.status === "succeeded" && node.output?.taskId === record.taskId && node.output.succeeded === true));
   if (recorded) {
+    if (kind === "rmd") await publishCompletedRmd(record);
     await removeRecordedCourseWorkspace(record);
-    return { ...taskView(record), teacherReviewPending: true, revisionReconciliation, workspaceCleaned: true, files: [],
+    return { ...taskView(record), teacherReviewPending: true, revisionReconciliation, workspaceCleaned: true, files: [], ...qualityRetentionFields,
       run: { runId: state.run_id, status: state.status, updatedAt: state.updated_at, error: state.error,
         nodes: Object.entries(state.nodes).map(([id,node]) => ({ id, status: node.status, error: node.error })) } };
   }
@@ -322,7 +564,7 @@ export async function statusCourseWorkflowTask(sessionId: string, taskId: string
     for (const [key, child] of Object.entries(item)) if (["files", "artifacts", "source", "output", "preflight", "log"].includes(key)) await collect(child);
   };
   for (const node of Object.values(state.nodes ?? {})) if (node.output?.taskId === record.taskId) await collect(node.output);
-  return { ...taskView(record), teacherReviewPending: true, revisionReconciliation, files: [...files.values()],
+  return { ...taskView(record), teacherReviewPending: true, revisionReconciliation, files: [...files.values()], ...qualityRetentionFields,
     run: { runId: state.run_id, status: state.status, updatedAt: state.updated_at, error: state.error,
       nodes: Object.entries(state.nodes).map(([id,node]) => ({ id, status: node.status, error: node.error })) } };
 }
@@ -344,6 +586,7 @@ function courseWorkflowStorageCapabilities(sessionId: string, id: string) {
 }
 function domainFor(record: TaskRecord): Domain {
   return createCourseWorkflowDomain({ ...record, getHost: getCourseBuilderHost,
+    reviewQuality: async (request,context) => (await import("./course-quality-review")).reviewCourseQuality(request,context),
     readAttachment: id => readChatAttachmentSource(record.cwd,id,{sessionId:record.sessionId,assignmentId:"assignmentId" in record.target ? record.target.assignmentId : null}),
     kind: record.kind ?? recordDefinition(record).kind, storagePaths: courseWorkflowStoragePaths(),
     rscript: process.env.PI_COURSE_BUILDER_RSCRIPT,
@@ -408,6 +651,19 @@ export async function prepareCourseWorkflowTask(sessionId: string, input: Course
   if (input.discardBaseline !== undefined && typeof input.discardBaseline !== "boolean") throw new Error("discardBaseline must be an explicit boolean");
   if (input.baselineTaskId && input.discardBaseline) throw new Error("Cannot discard and repair the same selected baseline");
   const cwd = resolve(await courseBuilderSessionCwd(sessionId));
+  if (input.qualityReview && input.qualityReviewer) throw new Error("Provide a configured reviewer selection or a trusted Host reviewer binding, not both");
+  let reviewWorkflowRevision:string|undefined;
+  if(selection.kind==="deck" && !input.qualityReview && !input.qualityReviewer) {
+    const rows=await controlFor(sessionId)("list",{});
+    if(!Array.isArray(rows))throw new Error("pi-CAW returned an invalid Workflow catalog");
+    const workflow=rows.find((row:WorkflowRow)=>row.id===COURSE_PRODUCTION_WORKFLOW_ID) as WorkflowRow|undefined;
+    if(!workflow?.revision_hash)throw new Error("Current Course production Workflow revision is unavailable for reviewer preparation");
+    if(await courseWorkflowRequiresQualityReview(workflow.revision_hash,selection.kind))reviewWorkflowRevision=workflow.revision_hash;
+  }
+  const qualityBinding=input.qualityReview || reviewWorkflowRevision ? await prepareCourseWorkflowQualityBinding(sessionId,cwd,input.qualityReview) : undefined;
+  const qualityReviewer=qualityBinding?.reviewer ?? input.qualityReviewer;
+  const qualityEvolutionContext=qualityBinding?.evolutionContext;
+  const reviewerSelection=qualityBinding ? {...qualityBinding.selection,...(reviewWorkflowRevision?{workflowRevision:reviewWorkflowRevision}:{})} : undefined;
   const attachmentSources = await validateCourseWorkflowAttachments(cwd,sessionId,selection.target,selection.attachmentIds);
   const taskId = randomUUID(), taskDirectory = join(cwd,".pi","course-builder",snapshot.project.projectId,"workflow-tasks",taskId);
   let outputDirectory: string | undefined, materialRoot: string | undefined;
@@ -423,13 +679,13 @@ export async function prepareCourseWorkflowTask(sessionId: string, input: Course
     const selected = await selectedTaskBaseline(sessionId,snapshot,selection,input.baselineTaskId);
     repairBaselineFiles = selected.files; htmlBaselineMaterialId = selected.htmlMaterialId;
   }
-  if (selection.kind === "html") {
+  if (selection.kind === "html" || selection.kind === "rmd") {
     const roots = courseMaterialRoots(getCourseBuilderHost(),sessionId);
     const selectedRoots = [...new Set(selection.materialIds.map(id => snapshot.materials.find(item=>item.materialId === id)?.metadata.sourceRoot).filter((path): path is string=>typeof path === "string"))];
     const candidates = selectedRoots.length ? selectedRoots : roots;
-    if (candidates.length !== 1) throw new Error("交互 HTML 需要所选课次材料绑定一个课程素材文件夹；请先明确材料文件夹。");
+    if (candidates.length !== 1) throw new Error(selection.kind === "rmd" ? "R Markdown 需要所选课次材料绑定一个课程素材文件夹；请先明确材料文件夹。" : "交互 HTML 需要所选课次材料绑定一个课程素材文件夹；请先明确材料文件夹。");
     materialRoot = await realpath(candidates[0]);
-    if (!input.discardBaseline && "lessonId" in selection.target) {
+    if (selection.kind === "html" && !input.discardBaseline && "lessonId" in selection.target) {
       const lessonId = selection.target.lessonId;
       const current = snapshot.visuals.filter(item => item.lessonPlanId === lessonId && item.format === "interactive-html" && (!htmlBaselineMaterialId || item.materialId === htmlBaselineMaterialId));
       if (current.length > 1) throw new Error("Select an exact previous HTML task as the repair baseline");
@@ -440,13 +696,18 @@ export async function prepareCourseWorkflowTask(sessionId: string, input: Course
       }
     }
   }
+  if (selection.kind === "deck" && !materialRoot) {
+    const selectedRoots = [...new Set(selection.materialIds.map(id => snapshot.materials.find(item=>item.materialId === id)?.metadata.sourceRoot).filter((path): path is string=>typeof path === "string"))];
+    if (selectedRoots.length === 1) materialRoot = await realpath(selectedRoots[0]);
+  }
   const operation = input.discardBaseline ? "new" : input.baselineTaskId ? "revise"
     : selectCourseProductionOperation(snapshot,selection.kind,selection.target,baselineFiles,getCourseBuilderHost().listCoverageCheckpoints(sessionId));
   if (selection.workflowId === "course-slide-revision" && operation !== "revise") throw new Error("Slide revision requires its existing deck baseline");
   const record: TaskRecord = { version: 1, sessionId, cwd, taskId, taskDirectory,
     projectId: snapshot.project.projectId, kind: selection.kind, workflowId: COURSE_PRODUCTION_WORKFLOW_ID, productAction: selection.workflowId,
     production: {action:selection.workflowId,operation,discardBaseline:input.discardBaseline === true}, baselineTaskId:input.baselineTaskId, target: selection.target, materialIds: selection.materialIds,
-    outputDirectory, materialRoot, baselineFiles, repairBaselineFiles, attachmentIds:selection.attachmentIds, attachmentSources, task: input.task, createdAt: new Date().toISOString() };
+    outputDirectory, materialRoot, baselineFiles, repairBaselineFiles, attachmentIds:selection.attachmentIds, attachmentSources, qualityReviewer:qualityReviewer ? structuredClone(qualityReviewer) : undefined,
+    qualityEvolutionContext, selection:reviewerSelection, task: input.task, createdAt: new Date().toISOString() };
   const domain = domainFor(record);
   record.production!.bindingSha256 = domain.contextBinding().sha256;
   await mkdir(join(taskDirectory,"sources"), { recursive: true });
@@ -455,7 +716,7 @@ export async function prepareCourseWorkflowTask(sessionId: string, input: Course
   const handle = await open(join(privateDirectory, "host-task.json"), "wx");
   try { await handle.writeFile(JSON.stringify(record)); await handle.sync(); } finally { await handle.close(); }
   tasks().set(taskId, { record, domain });
-  console.info("[course-workflow] prepared", { sessionId, taskId, projectId: record.projectId, target: record.target, materials: record.materialIds.length });
+  console.info("[course-workflow] prepared", { sessionId, taskId, projectId: record.projectId, target: record.target, materials: record.materialIds.length,...(reviewerSelection?{selection:reviewerSelection}:{}) });
   return { ...taskView(record), contracts: domain.contracts, binding: domain.binding };
 }
 
@@ -467,8 +728,8 @@ export async function restoreCourseWorkflowTasks(sessionId: string, cwd: string)
   try { entries = await readdir(directory, { withFileTypes: true }); }
   catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return; throw error; }
   for (const entry of entries) {
-    if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
-    const record: TaskRecord = JSON.parse(await readFile(join(directory, entry.name, "host-task.json"), "utf8"));
+    if (!entry.isDirectory() || entry.isSymbolicLink() || entry.name === ".pending-recovery") continue;
+    const record: TaskRecord = JSON.parse(await readPrivateFile(join(directory, entry.name, "host-task.json")));
     if (record.sessionId !== sessionId) continue;
     const definition = recordDefinition(record);
     if (record.workflowId === COURSE_PRODUCTION_WORKFLOW_ID && (record.production?.action !== record.productAction || record.production?.bindingSha256?.length !== 64)) throw new Error("Private Course production route binding is corrupt");
@@ -482,7 +743,10 @@ export async function restoreCourseWorkflowTasks(sessionId: string, cwd: string)
       const loaded=tasks().get(record.taskId);if(loaded)loaded.record=record;
       console.info("[course-workflow] restored retryable refusal",{sessionId,taskId:record.taskId,runId:record.runId,previousCleanupAt:record.previousRefusalCleanupAt});
     }
-    if (!tasks().has(record.taskId)) tasks().set(record.taskId, { record, domain: domainFor(record) });
+    if (!tasks().has(record.taskId)) {
+      try { tasks().set(record.taskId, { record, domain: domainFor(record) }); }
+      catch (error) { console.error("[course-workflow] skipped unrestorable task", { sessionId, taskId: record.taskId, error: error instanceof Error ? error.message : String(error) }); }
+    }
   }
 }
 
@@ -508,6 +772,8 @@ export async function assertCourseProductionRunScope(sessionId: string, args: Re
   if (courseWorkflowStartState(record) !== "intent") throw Object.assign(new Error("Course production task is not admitting a new Run intent"), {
     code: "COURSE_WORKFLOW_ADMISSION_STATE", details: { task_id: record.taskId, run_id: record.runId, start_state: courseWorkflowStartState(record), phase: "before_run_intent" },
   });
+  if (record.kind === "deck" && record.qualityReviewer) assertPageRepairWorkflow(args.workflow, args.constraints);
+  if (record.recoveryDraft) (await import("./course-recovery-admission")).assertInterruptedDeckRecoveryWorkflow(args.workflow);
 }
 
 /** Private trusted Extension bus registration; every call resolves the exact prebound task. */
@@ -515,11 +781,15 @@ type RegistryScope = { registry: Record<string, CourseWorkflowBroker & { contrac
 function registryScope(sessionId: string): RegistryScope {
   const scopes = globalThis.__piCourseWorkflowScopes ??= new Map<string, RegistryScope>();
   const existing = scopes.get(sessionId);
-  if (existing) return existing;
-  const admitted = new Map<string, Domain>(), knownRuns = new Set<string>();
+  const contracts = courseWorkflowToolContracts();
+  if (existing && contracts.every(contract => existing.registry[contract.id]?.identity.sha256 === COURSE_WORKFLOW_TOOL_IDENTITIES[contract.id].sha256)) return existing;
+  // Hot reload must advertise the new implementation, while old brokers keep
+  // their exact admission/cancellation history for already pinned attempts.
+  const admitted = existing?.admitted ?? new Map<string, Domain>(), knownRuns = existing?.knownRuns ?? new Set<string>();
+  if (existing) console.info("[course-workflow] refreshed Host tool identities after reload", { sessionId, admittedAttempts: admitted.size, knownRuns: knownRuns.size });
   const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
   const attemptKey = (id: string, context: { run_id: string; node_id: string; attempt_id: string }) => JSON.stringify([id, context.run_id, context.node_id, context.attempt_id]);
-  const registry = Object.fromEntries(courseWorkflowToolContracts().map(contract => {
+  const registry = Object.fromEntries(contracts.map(contract => {
     const id = contract.id, identity = COURSE_WORKFLOW_TOOL_IDENTITIES[id];
     return [id, {
     identity, contract,

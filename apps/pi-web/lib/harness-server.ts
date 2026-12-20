@@ -1,3 +1,5 @@
+import { RUNTIME_JOURNAL_CUSTOM_TYPE, RuntimeSessionHost } from "../../../packages/pi-runtime-host/src/index.ts";
+import { assertModeEnabledAtStartup } from "./startup-config";
 import { mkdirSync } from "fs";
 import { unlink } from "fs/promises";
 import { join } from "path";
@@ -23,7 +25,7 @@ function databasePath(): string {
 
 export function getLearningHarness(): LearningHarness {
   if (!globalThis.__piLearningHarness) {
-    globalThis.__piLearningHarness = new LearningHarness({ databasePath: databasePath() });
+    globalThis.__piLearningHarness = new LearningHarness({ databasePath: databasePath(), deferLegacyState: true });
   }
   return globalThis.__piLearningHarness;
 }
@@ -40,6 +42,7 @@ export function bindHarnessCourse(
   sessionManager: SessionManager,
   courseVersionId: string,
 ): HarnessSession {
+  assertModeEnabledAtStartup("study-research");
   return getLearningHarness().openStudentSession({ sessionStore: sessionManager, courseVersionId });
 }
 
@@ -87,7 +90,24 @@ export async function bindHarnessCourseOrDiscard(
   }
 }
 
+/** The selected Pi branch owns learner classification, even while that module
+ * is disabled. Presence is conservative so malformed journals cannot become
+ * ordinary sessions merely because binding recovery would fail. */
+export function hasHarnessRuntimeJournal(sessionManager: Pick<SessionManager, "getBranch">): boolean {
+  return sessionManager.getBranch().some((entry) => entry.type === "custom" && entry.customType === RUNTIME_JOURNAL_CUSTOM_TYPE);
+}
+
+/** Generic mutations must preserve learner ownership without opening its database. */
+export function assertNoHarnessBindingForGeneric(sessionManager: SessionManager): void {
+  if (!hasHarnessRuntimeJournal(sessionManager)) return;
+  new RuntimeSessionHost(sessionManager).recover();
+  throw new Error("Course-bound sessions must switch through the Learning Harness Mode Pack transaction.");
+}
+
 export function reconcileHarnessSession(sessionManager: SessionManager): HarnessSession | null {
+  if (!hasHarnessRuntimeJournal(sessionManager)) return null;
+  assertModeEnabledAtStartup("study-research");
+  new RuntimeSessionHost(sessionManager).recover();
   return getLearningHarness().reconcileRuntimeSession(sessionManager);
 }
 
@@ -95,6 +115,13 @@ export function inheritHarnessSession(
   parentSessionManager: SessionManager,
   childSessionManager: SessionManager,
 ): HarnessSession | null {
+  if (!hasHarnessRuntimeJournal(parentSessionManager)) {
+    if (!hasHarnessRuntimeJournal(childSessionManager)) return null;
+    new RuntimeSessionHost(childSessionManager).recover();
+    throw new Error("Forked learner journal has no Harness-bound parent");
+  }
+  assertModeEnabledAtStartup("study-research");
+  new RuntimeSessionHost(parentSessionManager).recover();
   return getLearningHarness().inheritStudentSession({
     parentSessionStore: parentSessionManager,
     childSessionStore: childSessionManager,
@@ -106,6 +133,9 @@ export function inheritHarnessSessionFile(
   childSessionFile: string,
 ): HarnessSession | null {
   const childSessionManager = SessionManager.open(childSessionFile);
+  if (!hasHarnessRuntimeJournal(parentSessionManager)) return inheritHarnessSession(parentSessionManager, childSessionManager);
+  assertModeEnabledAtStartup("study-research");
+  new RuntimeSessionHost(parentSessionManager).recover();
   if (childSessionManager.getBranch().length !== 0) {
     return inheritHarnessSession(parentSessionManager, childSessionManager);
   }

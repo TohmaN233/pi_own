@@ -6,6 +6,8 @@ import { join } from "node:path";
 import test from "node:test";
 import { createJiti } from "jiti";
 
+const memoryTools = ["memory_forget", "memory_read", "memory_restore", "memory_search", "memory_status", "memory_write", "recall", "scratchpad"];
+
 test("actual Pi Study/Research inventories switch in the same conversation and reject builtin bypass", { timeout: 90000 }, async (t) => {
   const root = mkdtempSync(join(tmpdir(), "pi-study-runtime-")); const cwd = join(root, "work"); mkdirSync(cwd);
   const env = { PI_CODING_AGENT_DIR: join(root, "agent"), PI_CODING_AGENT_SESSION_DIR: join(root, "sessions"), PI_LEARNING_HARNESS_DIR: join(root, "data"), PI_MODE_PACK_STORE_PATH: join(root, "packs.json"), ANTHROPIC_API_KEY: "offline-not-a-real-key" };
@@ -38,7 +40,7 @@ test("actual Pi Study/Research inventories switch in the same conversation and r
   let live = rpc.getRpcSession(sessionId);
   await live.waitUntilReady();
   const studyTools = live.inner.getActiveToolNames().sort();
-  assert.deepEqual(studyTools, ["caw", "codemode", "study_assignment", "study_paper", "study_visual", "study_workflow"]);
+  assert.deepEqual(studyTools, ["caw", "codemode", ...memoryTools, "study_assignment", "study_paper", "study_training", "study_visual", "study_workflow"].sort());
   const cawExtension = live.inner.resourceLoader.getExtensions().extensions.find(extension => extension.path === "<inline:pi-web-caw>");
   assert.ok(cawExtension.commands.has("caw"), "native /caw command is available without a browser launch");
   const cawTool = cawExtension.tools.get("caw").definition;
@@ -69,7 +71,7 @@ test("actual Pi Study/Research inventories switch in the same conversation and r
   const before = await studyContext(sessionId);
   const research = await rpc.activateGenericModePack({ sessionId, modePackId: "study-research.research", expectedSnapshotId: before.snapshot.resourceSnapshotId, idempotencyKey: "explicit-research" });
   live = rpc.getRpcSession(sessionId);
-  assert.deepEqual(live.inner.getActiveToolNames().sort(), ["caw", "codemode", "research_plan", "research_run", "study_assignment", "study_manuscript", "study_paper", "study_results", "study_visual", "study_workflow"]);
+  assert.deepEqual(live.inner.getActiveToolNames().sort(), ["caw", "codemode", ...memoryTools, "research_plan", "research_run", "study_assignment", "study_manuscript", "study_paper", "study_results", "study_training", "study_visual", "study_workflow"].sort());
   assert.equal(live.sessionFile, path);
   const after = await studyContext(sessionId); assert.equal(after.phase.phase, "research"); assert.equal(after.phase.revision, before.phase.revision + 1);
   const restoredResearch = await ensureStudySessionRuntime(sessionId);

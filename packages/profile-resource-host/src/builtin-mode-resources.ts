@@ -32,15 +32,10 @@ function resource(kind: ResourceKind, id: string, instructions: readonly string[
 }
 
 const BUILTIN_SKILL_FOLDERS: Readonly<Record<string, string>> = Object.freeze({
-	"education.lesson-blueprint": "lesson-blueprint",
-	"education.learning-to-learn": "learning-to-learn",
-	"education.feynman-teach-back": "feynman-teach-back",
-	"education.evidence-ledger": "evidence-ledger",
-	"education.curriculum-continuity": "curriculum-continuity",
 	"shared.revision-discipline": "revision-discipline",
-	"education.learn-by-doing": "learn-by-doing",
+
 	"shared.personal-skill-builder": "personal-skill-builder",
-	"education.visual-explanation": "visual-explanation",
+
 	"pi-caw": "pi-caw",
 });
 
@@ -58,7 +53,7 @@ export function localModeSkillsDirectory(): string {
 	].find(
 		(candidate) =>
 			existsSync(resolve(candidate, ".skills-lock.json")) ||
-			existsSync(resolve(candidate, "lesson-blueprint/SKILL.md")) ||
+			existsSync(resolve(candidate, "personal-skill-builder/SKILL.md")) ||
 			existsSync(resolve(candidate, ".deleted-skills.json")),
 	);
 	if (!directory) throw new Error("Pi local Skills directory could not be located");
@@ -149,63 +144,30 @@ const CREATIVE_WORKFLOW = [
 	"Workflow creative: capture canon, audience, voice, and non-negotiable constraints; draft; run a consistency and intent review; revise only the defects found; preserve deliberate ambiguity.",
 ];
 
-export function createBuiltinModeResources(): readonly BuiltinModeResource[] {
-	return deepFreeze([
-		resource("prompt", "education.tutor", TUTOR_PROMPT),
-		resource("prompt", "education.practice", PRACTICE_PROMPT),
-		resource("prompt", "education.teach-back", TEACH_BACK_PROMPT),
-		resource("prompt", "coding.core", CODING_PROMPT),
-		resource("prompt", "creative.core", CREATIVE_PROMPT),
-		resource("prompt", "general.core", GENERAL_PROMPT),
-		resource("prompt", "teacher.prep", TEACHER_PROMPT),
-		...Object.keys(BUILTIN_SKILL_FOLDERS)
-			.filter((id) => !isBuiltinModeSkillDeleted(id))
-			.map(skillResource),
-		resource("prompt", "workflow:tutor", TUTOR_WORKFLOW),
-		resource("prompt", "workflow:practice", PRACTICE_WORKFLOW),
-		resource("prompt", "workflow:teach-back", TEACH_BACK_WORKFLOW),
-		resource("prompt", "workflow:visual-lab", VISUAL_WORKFLOW),
-		resource("prompt", "workflow:coding", CODING_WORKFLOW),
-		resource("prompt", "workflow:creative", CREATIVE_WORKFLOW),
-	]);
+export function createBuiltinModeResources(allowedIds?: ReadonlySet<string>): readonly BuiltinModeResource[] {
+	return deepFreeze(
+		[
+			resource("prompt", "education.tutor", TUTOR_PROMPT),
+			resource("prompt", "education.practice", PRACTICE_PROMPT),
+			resource("prompt", "education.teach-back", TEACH_BACK_PROMPT),
+			resource("prompt", "coding.core", CODING_PROMPT),
+			resource("prompt", "creative.core", CREATIVE_PROMPT),
+			resource("prompt", "general.core", GENERAL_PROMPT),
+			resource("prompt", "teacher.prep", TEACHER_PROMPT),
+			...Object.keys(BUILTIN_SKILL_FOLDERS)
+				.filter((id) => (!allowedIds || allowedIds.has(id)) && !isBuiltinModeSkillDeleted(id))
+				.map(skillResource),
+			resource("prompt", "workflow:tutor", TUTOR_WORKFLOW),
+			resource("prompt", "workflow:practice", PRACTICE_WORKFLOW),
+			resource("prompt", "workflow:teach-back", TEACH_BACK_WORKFLOW),
+			resource("prompt", "workflow:visual-lab", VISUAL_WORKFLOW),
+			resource("prompt", "workflow:coding", CODING_WORKFLOW),
+			resource("prompt", "workflow:creative", CREATIVE_WORKFLOW),
+		].filter((item) => !allowedIds || allowedIds.has(item.id)),
+	);
 }
 
 export const MODE_PACK_COMPONENT_OPTIONS: readonly ModePackComponentOption[] = deepFreeze([
-	{
-		type: "skill",
-		id: "education.lesson-blueprint",
-		title: "学习蓝图",
-		description: "用目标、理解证据和先备条件组织较大的学习任务。",
-		recommended: true,
-	},
-	{
-		type: "skill",
-		id: "education.learning-to-learn",
-		title: "学会学习",
-		description: "按需加入主动回忆、预测和自我解释。",
-		recommended: true,
-	},
-	{
-		type: "skill",
-		id: "education.feynman-teach-back",
-		title: "讲给我听",
-		description: "先由学习者解释，再定位最小缺口并迁移检查。",
-		recommended: false,
-	},
-	{
-		type: "skill",
-		id: "education.evidence-ledger",
-		title: "证据核查",
-		description: "对外部、时效或争议事实建立 claim-to-source 台账。",
-		recommended: true,
-	},
-	{
-		type: "skill",
-		id: "education.curriculum-continuity",
-		title: "课程连续性",
-		description: "依据实际 Timeline 规划递进重访，而不是机械复习。",
-		recommended: true,
-	},
 	{
 		type: "skill",
 		id: "shared.revision-discipline",
@@ -215,24 +177,10 @@ export const MODE_PACK_COMPONENT_OPTIONS: readonly ModePackComponentOption[] = d
 	},
 	{
 		type: "skill",
-		id: "education.learn-by-doing",
-		title: "做中学",
-		description: "明确操作、观察和结论，不为形式变化而乱换组件。",
-		recommended: true,
-	},
-	{
-		type: "skill",
 		id: "shared.personal-skill-builder",
 		title: "个人 Skill 提炼",
 		description: "从代表性历史中提出可反驳的偏好假设，经用户确认后保存。",
 		recommended: false,
-	},
-	{
-		type: "skill",
-		id: "education.visual-explanation",
-		title: "教学可视化",
-		description: "从预测、操作、观察和解释出发制作并核验可视化。",
-		recommended: true,
 	},
 	{
 		type: "workflow",

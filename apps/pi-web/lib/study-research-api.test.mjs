@@ -29,6 +29,9 @@ test("Study API persists scoped source and additive notes in the original Pi con
   const { SessionManager } = await jiti.import("@earendil-works/pi-coding-agent");
   const snapshot = (await new ModePackStore().resolve("study-research.study", cwd)).snapshot;
   const host = getLearningHarness();
+  // This API fixture owns the queue lifecycle; the separately tested detached
+  // worker must not claim its synthetic adapter while cross-session reads run.
+  t.mock.method(host, "ensureStudyExecutionCoordinator", async () => ({ status: "already-running", ready: false }));
   const sessionId = rpc.createPersistedGenericSession(cwd, "Study original", snapshot);
   host.projectWorkspaces.create({ id: "study-a", title: "Paper", cwd, defaults: snapshot, courseProjectId: null });
   host.projectWorkspaces.move(sessionId, "study-a");

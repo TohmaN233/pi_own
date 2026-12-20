@@ -1,3 +1,4 @@
+import { startupRouteRefusal } from "@/lib/startup-route-admission";
 import { isApiRequestAllowed } from "@/lib/request-security";
 import { readStudyRequest, studyApiError, studyInteger, studyText } from "@/lib/study-api-request";
 import { cancelStudyReading, prioritizeStudyReading, reconnectStudyReading, retryStudyReading, startStudyReading, studyReadingState } from "@/lib/study-reading-service";
@@ -6,6 +7,8 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 export async function GET(request: Request) {
+  const startupRefusal = startupRouteRefusal("/api/study-research"); if (startupRefusal) return startupRefusal;
+
   if (!isApiRequestAllowed(request)) return Response.json({ error: "Untrusted request" }, { status: 403 });
   try {
     const sessionId = studyText(new URL(request.url).searchParams.get("sessionId"), "sessionId");
@@ -14,6 +17,8 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
+  const startupRefusal = startupRouteRefusal("/api/study-research"); if (startupRefusal) return startupRefusal;
+
   if (!isApiRequestAllowed(request)) return Response.json({ error: "Untrusted request" }, { status: 403 });
   try {
     const input = await readStudyRequest(request);

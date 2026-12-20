@@ -38,7 +38,7 @@ test("all installed official Pi packages match the exact configured core version
 
 test("installed pi-CAW comes from the complete archive named by its provenance", () => {
   const provenance = JSON.parse(readFileSync(resolve(repository, "third_party/pi-caw.json"), "utf8"));
-  assert.equal(manifest.dependencies["pi-caw"], `file:host-plugins/pi-caw-${provenance.version}.tgz`);
+  assert.equal(manifest.dependencies["pi-caw"], `file:${provenance.installationArchive.replace(/^apps\/pi-web\//, "")}`);
   const bytes = readFileSync(resolve(repository, provenance.installationArchive));
   assert.equal(createHash("sha256").update(bytes).digest("hex"), provenance.archiveSha256);
   assert.equal(`sha512-${createHash("sha512").update(bytes).digest("base64")}`, provenance.integrity);

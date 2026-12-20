@@ -1,4 +1,5 @@
 import type { PortableModePackage, PortableModePackageResource, PortableModePackageSharedResource } from "../../../packages/mode-pack-host/src/portable-mode-package.ts";
+import { getPortableModeIndexBacking } from "../../../packages/mode-pack-host/src/portable-mode-package-index.ts";
 import { contentHash } from "../../../packages/harness-core/src/index.ts";
 
 export interface SharedResourceClaim {
@@ -51,8 +52,9 @@ export function sharedResourceClaims(archive: PortableModePackage): SharedResour
     if (!resource || resource.source.type !== "bundled") throw new Error(`Portable shared resource is missing its complete bundled source: ${binding.logicalId}`);
     const pin = componentPin(archive, binding);
     if (pin.contentHash !== resource.contentHash) throw new Error(`Portable shared resource pin differs from its bytes: ${binding.logicalId}`);
+    const backing = getPortableModeIndexBacking(archive);
     const closure = binding.files.map((path) => {
-      const file = archive.files.find((item) => item.path === path);
+      const file = backing ? backing.lookupEntry(path) : archive.files.find((item) => item.path === path);
       if (!file) throw new Error(`Portable shared resource dependency is missing: ${binding.logicalId}: ${path}`);
       return { path, contentHash: file.contentHash, bytes: file.bytes };
     }).sort((left, right) => left.path.localeCompare(right.path));

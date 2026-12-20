@@ -11,10 +11,10 @@ test('new catalogs read edited built-in Skills while prior snapshots stay immuta
   cpSync(resolve('skills'),root,{recursive:true});
   process.env.PI_SKILLS_DIR=root;
   const module=await import('../packages/profile-resource-host/src/index.ts');
-  const id='education.lesson-blueprint';
+  const id='shared.personal-skill-builder';
   const before=module.createDefaultResourceCatalog().get('skill',id);
   const frozen=module.createBuiltinModeResources().find(item=>item.id===id);
-  const path=join(root,'lesson-blueprint','SKILL.md');
+  const path=join(root,'personal-skill-builder','SKILL.md');
   const changed=readFileSync(path,'utf8')+'\nFresh skill instruction for hot-update regression.\n';
   writeFileSync(path,changed);
   const after=module.createDefaultResourceCatalog().get('skill',id);

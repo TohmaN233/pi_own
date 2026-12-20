@@ -1,17 +1,18 @@
 import * as codingAgent from "@earendil-works/pi-coding-agent";
-import * as ai from "@earendil-works/pi-ai";
-import * as tui from "@earendil-works/pi-tui";
-import * as typebox from "typebox";
-import { createJiti } from "jiti/static";
 import { join } from "node:path";
 import type { ExtensionAPI, ExtensionFactory, InlineExtension, LoadExtensionsResult, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { TSchema } from "typebox";
 import { assertHostPluginInstalled, hostPluginDirectory, isHostPluginEnabled, type HostPluginId } from "./host-plugin-settings";
+import { createHostPluginLoader, hostCawAiCompatEntry, hostCawMcpCompatEntry } from "./host-plugin-loader";
 import { createHostSubagentFactory } from "./mode-extension-loader";
 import { isBuiltInSubagentsEnabled } from "./subagent-settings";
 import type { ResourceSnapshot } from "../../../packages/harness-contracts/src/index.ts";
 import { studyModePhaseForSnapshot } from "./study-mode-policy";
 import { hasModeWorkflowScope, modeWorkflowScope, writeModeWorkflowSettings, type WorkflowCatalogEntry } from "./mode-workflow-settings";
+import { createWebHarnessEvolutionExtension } from "./harness-evolution";
+import { observationalMemoryApi, semanticEntries } from "./observational-memory-host";
+import { projectCawSnapshotMessages, readCawSnapshotChunk } from "./caw-snapshot-context";
+import { cawFeedbackStorageEvents } from "./caw-feedback-storage";
 
 const LEGACY_LEARNER_PROFILES = new Set(["student-learn", "practice", "teach-back", "visual-lab"]);
 export function learningWorkflowScope(snapshot?: ResourceSnapshot): boolean {
@@ -20,7 +21,7 @@ export function learningWorkflowScope(snapshot?: ResourceSnapshot): boolean {
 }
 
 export const HOST_SUBAGENT_EXTENSION_PATH = "<inline:pi-web-subagents>";
-export const HOST_BASELINE_EXTENSION_PATHS = [HOST_SUBAGENT_EXTENSION_PATH, "<inline:pi-web-ask>", "<inline:pi-web-context>", "<inline:pi-web-caw>"];
+export const HOST_BASELINE_EXTENSION_PATHS = [HOST_SUBAGENT_EXTENSION_PATH, "<inline:pi-web-ask>", "<inline:pi-web-context>", "<inline:pi-web-caw>", "<inline:pi-web-harness-evolution>", "<inline:pi-web-memory>", "<inline:pi-web-observational-memory>"];
 export const LEGACY_SUBAGENT_TOOL_NAMES = new Set(["Agent", "get_subagent_result", "steer_subagent"]);
 
 export function hostBaselineToolNames(session: {
@@ -70,12 +71,14 @@ export function webInteractiveExtensionApi(pi: ExtensionAPI, id?: HostPluginId):
 
 async function interactiveFactory(id: Exclude<HostPluginId, "pi-subagents" | "@ff-labs/pi-fff">, learningScope = false, snapshot?: ResourceSnapshot): Promise<ExtensionFactory> {
   assertHostPluginInstalled(id);
-  const loader = createJiti(import.meta.url, {
-    moduleCache: false, fsCache: false, tryNative: false,
-    virtualModules: { "@earendil-works/pi-coding-agent": codingAgent, "@earendil-works/pi-ai": ai, "@earendil-works/pi-tui": tui, typebox },
-  });
-  const entry = id === "pi-caw" ? ["extensions", "pi-caw.ts"] : ["src", "index.ts"];
-  const factory = await loader.import(join(hostPluginDirectory(id), ...entry), { default: true });
+  const loader = createHostPluginLoader();
+  const entry = id === "pi-caw" ? ["extensions", "pi-caw.ts"] : id === "pi-memory" ? ["index.ts"] : ["src", "index.ts"];
+  const loadedPlugin = await loader.import(join(hostPluginDirectory(id), ...entry)) as { default?: unknown; _setBaseDir?: (dir: string) => void };
+  if (id === "pi-memory") {
+    if (typeof loadedPlugin._setBaseDir !== "function") throw new Error("pi-memory directory configuration is unavailable");
+    loadedPlugin._setBaseDir(process.env.PI_MEMORY_DIR || join(codingAgent.getAgentDir(), "memory"));
+  }
+  const factory = loadedPlugin.default;
   if (typeof factory !== "function") throw new Error(`Invalid Host plugin factory: ${id}`);
   return (pi) => {
     if (id === "pi-caw" && hasModeWorkflowScope(snapshot)) {
@@ -126,7 +129,7 @@ async function interactiveFactory(id: Exclude<HostPluginId, "pi-subagents" | "@f
                 revision_hash: request.revision_hash, workflow: request.workflow, host_tool_contracts: request.host_tool_contracts });
             } else if (request.workflow_id === "course-production") {
               const { assertCourseProductionRunScope } = await import("./course-workflow-tasks");
-              await assertCourseProductionRunScope(sessionId!, { ...request.args, workflow_id: request.workflow_id, revision_hash: request.revision_hash });
+              await assertCourseProductionRunScope(sessionId!, { ...request.args, workflow_id: request.workflow_id, revision_hash: request.revision_hash, workflow: request.workflow });
             }
           }
           return { authorized: true as const, session_id: sessionId!, operation: request.operation };
@@ -139,6 +142,20 @@ async function interactiveFactory(id: Exclude<HostPluginId, "pi-subagents" | "@f
       pi.on("session_shutdown", () => { releaseAdmission(); releaseRegistryRequirement(); releaseScope(); releaseSetting(); });
     }
     if (id === "pi-caw") {
+      const releaseRuntimeBinding = pi.events.on("pi-caw:sdk-runtime", (value: unknown) => {
+        const request = value as { binding?: Record<string, unknown>; error?: Error };
+        const aiEntry = hostCawAiCompatEntry(), mcpEntry = hostCawMcpCompatEntry();
+        if ((request.binding?.ai_entry && request.binding.ai_entry !== aiEntry)
+          || (request.binding?.mcp_entry && request.binding.mcp_entry !== mcpEntry) || request.binding?.mcp_entries) {
+          request.error = new Error("Conflicting pi-CAW SDK runtime bindings");
+          return;
+        }
+        request.binding = { ...request.binding, ai_entry: aiEntry, mcp_entry: mcpEntry };
+      });
+      pi.on("session_shutdown", () => { releaseRuntimeBinding(); });
+      // Keep full Run snapshots in the session, but don't resend whole state and
+      // node histories to the model after every parallel snapshot call.
+      pi.on("context", event => ({ messages: projectCawSnapshotMessages(event.messages) }));
       // Keep the native /caw command usable in the web chat without opening Chrome.
       const unsubscribe = pi.events.on("pi-caw:open-workbench", (data: unknown) => {
         const url = (data as { url?: unknown })?.url;
@@ -149,16 +166,37 @@ async function interactiveFactory(id: Exclude<HostPluginId, "pi-subagents" | "@f
     }
     const api = webInteractiveExtensionApi(pi, id);
     const scopedApi: ExtensionAPI = { ...api, registerTool: tool => api.registerTool({ ...tool,
-      ...(tool.name === "caw" && learningScope ? { description: "Workflow control plane: route enabled Ready candidates, execute selected Workflows, manage Runs and open Workbench. Mode defaults are editable preferences; all installed Workflows remain selectable. For study-explanation use study_workflow prepare/start to bind the selected sources and question. Each domain tool enforces its own task, source and answer contract." } : {}),
+      ...(tool.name === "caw" ? { description: `${learningScope ? "Workflow control plane: route enabled Ready candidates, execute selected Workflows, manage Runs and open Workbench. Mode defaults are editable preferences; all installed Workflows remain selectable. For study-explanation use study_workflow prepare/start to bind the selected sources and question. Each domain tool enforces its own task, source and answer contract." : tool.description}\nLarge run_snapshot results are projected to a compact model view. To read the original saved snapshot, use action run_snapshot with args.snapshot_call_id, args.snapshot_path (JSON Pointer, or empty for the whole snapshot) and args.snapshot_offset (start at 0); follow next_offset for further pages.` } : {}),
       execute: (callId, params, signal, update, ctx) => {
         if (tool.name === "caw") {
-          const action = (params as { action: string }).action;
+          const { action, args } = params as { action: string; args?: Record<string, unknown> };
           if (["set_mode_workflow_enabled", "set_workflow_enabled"].includes(action)) throw new Error("Workflow combination changes require the human Mode Settings or Workbench control");
+          if (action === "run_snapshot" && args && Object.hasOwn(args, "snapshot_call_id")) {
+            if (Object.keys(args).some(key => !["snapshot_call_id", "snapshot_path", "snapshot_offset"].includes(key))) {
+              throw new Error("Snapshot detail access accepts only snapshot_call_id, snapshot_path and snapshot_offset");
+            }
+            const result = readCawSnapshotChunk(ctx.sessionManager.getBranch(), args.snapshot_call_id, args.snapshot_path ?? "", args.snapshot_offset ?? 0);
+            return Promise.resolve({ content: [{ type: "text" as const, text: JSON.stringify(result) }], details: { kind: "pi-caw-snapshot-page" } } as Awaited<ReturnType<typeof tool.execute>>);
+          }
         }
         return tool.execute(callId, params, signal, update, ctx);
       },
     }) };
-    return factory(id === "pi-caw" ? scopedApi : api);
+    if (id === "pi-observational-memory") return factory(observationalMemoryApi(api));
+    if (id === "pi-memory") {
+      /* eslint-disable @typescript-eslint/no-explicit-any -- Preserve the upstream plugin's overloaded event callback contract. */
+      const memoryApi: ExtensionAPI = { ...api, on: ((name: string, handler: (...args: any[]) => any) => {
+        if (name !== "session_shutdown") return (api.on as any)(name, handler);
+        return (api.on as any)(name, (event: any, ctx: any) => handler(event, { ...ctx, sessionManager: new Proxy(ctx.sessionManager, { get(target, key) {
+          if (key === "getBranch") return () => semanticEntries(target.getBranch());
+          const value = Reflect.get(target, key, target);
+          return typeof value === "function" ? value.bind(target) : value;
+        } }) }));
+      }) as ExtensionAPI["on"] };
+      /* eslint-enable @typescript-eslint/no-explicit-any */
+      return factory(memoryApi);
+    }
+    return factory(id === "pi-caw" ? { ...scopedApi, events: cawFeedbackStorageEvents(api.events) } : api);
   };
 }
 
@@ -171,6 +209,10 @@ export async function createHostBaselineExtensions(options: {
 }): Promise<InlineExtension[]> {
   const extensions: InlineExtension[] = [];
   const learningScope = learningWorkflowScope(options.snapshot);
+  extensions.push(createWebHarnessEvolutionExtension({
+    agentDir: codingAgent.getAgentDir(), runtimeVersion: codingAgent.VERSION, domain: options.modeScope ?? options.snapshot?.profileId,
+    tools: options.tools, learningScope,
+  }));
   // The SDK retains these factories across reloads. Read current switches when
   // each factory runs so the settings UI can both enable and disable a plugin.
   if (options.tools && !learningScope) {
@@ -183,6 +225,8 @@ export async function createHostBaselineExtensions(options: {
   for (const [id, name, eligible] of [
     ["@eko24ive/pi-ask", "pi-web-ask", options.tools],
     ["pi-context-usage", "pi-web-context", true],
+    ["pi-memory", "pi-web-memory", options.tools],
+    ["pi-observational-memory", "pi-web-observational-memory", options.tools],
     ["pi-caw", "pi-web-caw", options.tools && Boolean(options.snapshot)],
   ] as const) {
     if (!eligible) continue;
@@ -197,7 +241,7 @@ export async function createHostBaselineExtensions(options: {
 /** Identity-based ownership, independent of tool spelling. Never run two schedulers. */
 export function preferHostBaselinePlugins(base: LoadExtensionsResult): LoadExtensionsResult {
   const owners = new Map<HostPluginId, string>([
-    ["pi-subagents", HOST_SUBAGENT_EXTENSION_PATH], ["@eko24ive/pi-ask", "<inline:pi-web-ask>"], ["pi-context-usage", "<inline:pi-web-context>"], ["pi-caw", "<inline:pi-web-caw>"],
+    ["pi-subagents", HOST_SUBAGENT_EXTENSION_PATH], ["@eko24ive/pi-ask", "<inline:pi-web-ask>"], ["pi-context-usage", "<inline:pi-web-context>"], ["pi-caw", "<inline:pi-web-caw>"], ["pi-memory", "<inline:pi-web-memory>"], ["pi-observational-memory", "<inline:pi-web-observational-memory>"],
   ]);
   const removed = new Set<string>();
   for (const extension of base.extensions) {

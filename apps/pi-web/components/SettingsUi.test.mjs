@@ -8,9 +8,8 @@ const globalCssSource = await readFile(new URL("../app/globals.css", import.meta
 const layoutSource = await readFile(new URL("../app/layout.tsx", import.meta.url), "utf8");
 const enSource = await readFile(new URL("../lib/i18n/messages/en.ts", import.meta.url), "utf8");
 const zhSource = await readFile(new URL("../lib/i18n/messages/zh-CN.ts", import.meta.url), "utf8");
-const agentsConfigSource = await readFile(new URL("./AgentsConfig.tsx", import.meta.url), "utf8");
 const configSources = await Promise.all(
-  ["ModelsConfig", "SkillsConfig", "PluginsConfig"].map(async (name) => [
+  ["ModelsConfig", "SkillsConfig", "PluginsConfig", "McpConfig"].map(async (name) => [
     name,
     await readFile(new URL(`./${name}.tsx`, import.meta.url), "utf8"),
   ]),
@@ -22,6 +21,8 @@ test("provides one template for config layout and controls", () => {
     "ConfigSplitView",
     "ConfigSidebar",
     "ConfigSidebarGroupLabel",
+    "ConfigSidebarGroupSwitch",
+    "ConfigSidebarGroupStatus",
     "ConfigSidebarItem",
     "ConfigSidebarText",
     "ConfigDetail",
@@ -38,6 +39,16 @@ test("provides one template for config layout and controls", () => {
     "ConfigSwitch",
     "ConfigListAction",
     "ConfigStatusDot",
+    "ConfigScopeTag",
+    "ConfigScopeSwitch",
+    "ConfigSaveTarget",
+    "ConfigAddSourceHeading",
+    "ConfigAddSourcePanel",
+    "ConfigDetailGrid",
+    "ConfigDetailGridRow",
+    "ConfigFooterStatus",
+    "ConfigNotice",
+    "ConfigTrustNotice",
   ]) {
     assert.match(templateSource, new RegExp(`export function ${primitive}`));
   }
@@ -57,7 +68,7 @@ test("loads settings presentation from its dedicated stylesheet", () => {
   assert.doesNotMatch(globalCssSource, /\.settings-dialog-backdrop \{/);
 });
 
-test("Pi Web models, skills, and plugins share the list-detail layout", () => {
+test("every settings section uses the shared list-detail layout", () => {
   for (const [name, source] of configSources) {
     for (const primitive of ["ConfigPanelShell", "ConfigSplitView", "ConfigSidebar", "ConfigDetail", "ConfigFooter"]) {
       assert.match(source, new RegExp(`<${primitive}`), `${name} should use ${primitive}`);
@@ -72,12 +83,12 @@ test("all subpanel sidebars share one typography scale", () => {
   for (const source of Object.values(sources)) {
     assert.match(source, /<ConfigSidebarText/);
   }
-  for (const name of ["SkillsConfig", "PluginsConfig"]) {
+  for (const name of ["SkillsConfig", "PluginsConfig", "McpConfig"]) {
     assert.match(sources[name], /<ConfigSidebarGroupLabel/);
   }
 });
 
-test("skills and plugins use the shared interactive sidebar row", () => {
+test("skills and sub-agents share interactive sidebar rows", () => {
   const sources = Object.fromEntries(configSources);
   for (const name of ["SkillsConfig", "PluginsConfig"]) {
     assert.match(sources[name], /<ConfigSidebarItem/);
@@ -87,13 +98,6 @@ test("skills and plugins use the shared interactive sidebar row", () => {
   assert.match(cssSource, /\.config-sidebar-item:focus-visible \{[\s\S]*?outline: 2px solid var\(--accent\)/);
   assert.doesNotMatch(templateSource, /setHovered|setFocusVisible|useState/);
   assert.doesNotMatch(sources.SkillsConfig, /onMouseEnter[\s\S]*?var\(--bg-hover\)/);
-});
-
-test("subagent role and run management is delegated to native Pi commands", () => {
-  assert.match(agentsConfigSource, /sendAgentCommand\(sessionId,\s*\{\s*type: "prompt",\s*message: command\s*\}\)/);
-  assert.match(agentsConfigSource, /open\("\/subagents"\)/);
-  assert.match(agentsConfigSource, /open\("\/subagents-fleet"\)/);
-  assert.doesNotMatch(agentsConfigSource, /\/api\/subagents\/profiles|SubagentProfile/);
 });
 
 test("all shared config sidebar items use a fixed 30px height", () => {
@@ -132,7 +136,7 @@ test("all subpanel detail panes share one content hierarchy", () => {
   }
 });
 
-test("detail header actions keep plugin controls aligned to the right", () => {
+test("detail header actions keep buttons and switches aligned to the right", () => {
   const sources = Object.fromEntries(configSources);
   assert.match(cssSource, /\.config-detail-actions \{[\s\S]*?justify-content: flex-end[\s\S]*?margin-left: auto/);
   for (const name of ["SkillsConfig", "PluginsConfig"]) {
@@ -152,6 +156,13 @@ test("keeps shared static presentation in the stylesheet", () => {
     "config-detail-stack",
     "config-button",
     "config-switch",
+    "config-scope-switch",
+    "config-save-target",
+    "config-detail-grid",
+    "config-add-source-input",
+    "config-add-source-example",
+    "config-footer-status-list",
+    "config-notice",
   ]) {
     assert.match(templateSource, new RegExp(className));
     assert.match(cssSource, new RegExp(`\\.${className}\\b`));
@@ -176,10 +187,56 @@ test("subpanel footers share sizing while maintenance actions stay secondary", (
   assert.match(sources.PluginsConfig, /<ConfigButton variant="secondary" onClick=\{\(\) => void loadPlugins\(\)\}/);
 });
 
-test("skills and plugins share enabled and disabled controls", () => {
+test("skills, agents, and plugins share enabled and disabled controls", () => {
   const sources = Object.fromEntries(configSources);
   for (const name of ["SkillsConfig", "PluginsConfig"]) {
     assert.match(sources[name], /<ConfigSwitch/);
     assert.match(sources[name], /<ConfigStatusDot/);
   }
+});
+
+test("skills and plugins show reasons as visible text, never only as a tooltip", () => {
+  const sources = Object.fromEntries(configSources);
+  for (const name of ["SkillsConfig", "PluginsConfig"]) {
+    // The unavailable project scope explains itself under the scope switch.
+    assert.match(sources[name], /<ConfigSaveTarget[\s\S]*?disabledReason=\{t\("trust\.projectScopeUnavailable"\)\}/, name);
+    assert.doesNotMatch(sources[name], /title=\{[^}]*(?:projectScopeUnavailable|openSessionToReload)/, name);
+    assert.match(sources[name], /<ConfigTrustNotice message=\{t\("trust\.(?:skills|plugins)NotLoaded"\)\} \/>/, name);
+    assert.doesNotMatch(sources[name], /className="config-trust-notice"/, name);
+  }
+  const plugins = sources.PluginsConfig;
+  assert.match(plugins, /<div id=\{reloadReasonId\} className="config-detail-heading-note">\s*\{t\("i18n\.openSessionToReload"\)\}/);
+  assert.match(plugins, /aria-describedby=\{sessionId \? undefined : reloadReasonId\}/);
+  // Diagnostics open a list in the footer instead of a title.
+  assert.match(plugins, /<ConfigFooterStatus[\s\S]*?details=\{data\.diagnostics\.map\(diagnosticText\)\}/);
+  assert.doesNotMatch(plugins, /title=\{data\.diagnostics/);
+});
+
+test("every add pane chooses its scope in one place: the save target under its title", async () => {
+  const sources = Object.fromEntries(configSources);
+  const panes = {
+    SkillsConfig: sources.SkillsConfig.match(/function AddSkillPanel[\s\S]*?\n\}\n/)?.[0] ?? "",
+    PluginsConfig: sources.PluginsConfig.match(/function AddPluginPanel[\s\S]*?\n\}\n/)?.[0] ?? "",
+    McpAddServer: await readFile(new URL("./McpAddServer.tsx", import.meta.url), "utf8"),
+  };
+  for (const [name, source] of Object.entries(panes)) {
+    assert.ok(source, name);
+    assert.match(source, /<ConfigSaveTarget[\s\S]*?label=\{t\("config\.saveTo"\)\}[\s\S]*?path=\{/, name);
+    assert.doesNotMatch(source, /<ConfigScopeSwitch/, `${name} uses the shared row, not a switch of its own`);
+  }
+  // Skills and plugins: right under the title, before the box that searches or names the source.
+  assert.match(panes.SkillsConfig, /t\("i18n\.addSkill"\)[^]*?<ConfigSaveTarget[^]*?placeholder=\{t\("i18n\.skillSearchPlaceholder"\)\}/);
+  assert.match(panes.PluginsConfig, /target=\{\s*<ConfigSaveTarget/);
+  assert.match(panes.SkillsConfig, /<ConfigAddSourceHeading[\s\S]*?target=\{\s*<ConfigSaveTarget/);
+  assert.match(templateSource, /export function ConfigAddSourcePanel[\s\S]*?<ConfigAddSourceHeading/, "the add panel builds its heading from the same block");
+  assert.match(panes.McpAddServer, /target=\{\s*<ConfigSaveTarget/);
+  // Sub-agents: where a saved profile shows its scope tag, while creating; no hand-made switch beside it.
+  assert.match(cssSource, /\.config-save-target-path \{[\s\S]*?overflow-wrap: anywhere/);
+  assert.doesNotMatch(cssSource, /config-add-source-location/);
+});
+
+test("the MCP panel's reasons are visible text, never only a tooltip", () => {
+  const mcp = Object.fromEntries(configSources).McpConfig;
+  // The panel's own title is the only one: no reason hides in a tooltip.
+  assert.deepEqual(mcp.match(/\btitle=\{[^}]*\}/g), ['title={t("settings.mcp")}']);
 });

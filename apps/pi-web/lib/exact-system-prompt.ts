@@ -4,15 +4,18 @@ export interface ExactSystemPromptRef {
   current?: () => string;
 }
 
+export const EXACT_SYSTEM_PROMPT_EXTENSION_NAME = "pi-web-exact-system-prompt";
+
 /** Apply exact host-owned prompts through Pi's per-turn extension contract. */
-export function createExactSystemPromptExtension(ref: ExactSystemPromptRef): InlineExtension {
+export function createExactSystemPromptExtension(ref: ExactSystemPromptRef | (() => string | undefined)): InlineExtension {
   return {
-    name: "pi-web-exact-system-prompt",
+    name: EXACT_SYSTEM_PROMPT_EXTENSION_NAME,
     hidden: true,
     factory: (pi) => {
       pi.on("before_agent_start", () => {
-        const getPrompt = ref.current;
-        return getPrompt ? { systemPrompt: getPrompt() } : undefined;
+        const getPrompt = typeof ref === "function" ? ref : ref.current;
+        const systemPrompt = getPrompt?.();
+        return systemPrompt === undefined ? undefined : { systemPrompt };
       });
     },
   };

@@ -3,11 +3,13 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 import ts from 'typescript';
+import { createJiti } from 'jiti';
 
 const source = await readFile(new URL('./CourseWorkflowTaskControl.tsx', import.meta.url), 'utf8');
+const { startAndRefreshCourseWorkflow } = await createJiti(import.meta.url).import('../../lib/course-workflow-client.ts');
 const compiled = ts.transpileModule(source, { compilerOptions: { module:ts.ModuleKind.CommonJS, jsx:ts.JsxEmit.ReactJSX } }).outputText;
-function harness({ready=true,legacyStatus='succeeded'}={}) {
-  const hooks=[],requests=[],timers=new Set(),controlRef={current:null};let cursor=0,effects=[],nextTimer=0,prepared,runStatus='running',refreshes=0;
+function harness({ready=true,legacyStatus='succeeded',staleOnPrepare=false}={}) {
+  const hooks=[],requests=[],timers=new Set(),controlRef={current:null};let cursor=0,effects=[],nextTimer=0,prepared,runStatus='running',refreshes=0,staleNotices=0;
   const legacy={taskId:'old-task',workflowId:'course-slide-revision',kind:'deck',target:{lessonId:'old-lesson'},materialIds:[],attachmentIds:['old-selected-attachment'],task:'old request',workspace:'G:/old-workspace',createdAt:'2026-10-01T00:00:00Z',runId:'old-run',startState:'confirmed'};
   const products=[{id:'course-beamer-deck',title:'Beamer 课件',kind:'deck',ready:true},{id:'course-slide-revision',title:'修改现有 Beamer',kind:'deck',ready:true}];
   const depsEqual=(a,b)=>a&&b&&a.length===b.length&&a.every((value,index)=>value===b[index]);
@@ -16,6 +18,7 @@ function harness({ready=true,legacyStatus='succeeded'}={}) {
     setInterval:()=>{const id=++nextTimer;timers.add(id);return id;},clearInterval:id=>timers.delete(id),
     fetch:async(url,options)=>{
       const body=options.body?JSON.parse(options.body):null;requests.push({url,body});
+      if(body?.action==='prepare'&&staleOnPrepare)return {ok:false,json:async()=>({error:'Configured reviewer binding is stale; rebind that Provider before starting'})};
       if(body?.action==='prepare')prepared={...legacy,...body,taskId:'new-task',workflowId:'course-production',runId:undefined,productAction:body.productAction};
       if(body?.action==='run')prepared={...prepared,runId:'new-run',startState:'confirmed'};
       if(body?.action==='cancel')runStatus='cancelled';
@@ -35,12 +38,14 @@ function harness({ready=true,legacyStatus='succeeded'}={}) {
       if(id==='react/jsx-runtime')return {jsx,jsxs:jsx};
       if(id.includes('WorkspaceFilePreview'))return {WorkspaceFilePreview:()=>null};
       if(id.includes('course-workflow-launch-state'))return {courseWorkflowStartLabel:task=>task.startState??'pending',courseWorkflowLaunchCanRetry:task=>task.startState==='refused'};
+      if(id.includes('course-workflow-client'))return {startAndRefreshCourseWorkflow};
+      if(id.includes('course-reviewer-recovery'))return {COURSE_REVIEWER_STALE_ERROR:'Configured reviewer binding is stale; rebind that Provider before starting'};
       if(id.endsWith('.css'))return {default:{}};
       throw new Error(`Unexpected Course control import ${id}`);
     }});
-  const render=()=>{cursor=0;effects=[];const tree=testModule.exports.CourseWorkflowTaskControl({sessionId:'teacher-session',controlRef,additionalRequirements:'extra repair requirement',onRefresh:async()=>{refreshes++;}});for(const effect of effects)effect();return tree;};
+  const render=()=>{cursor=0;effects=[];const tree=testModule.exports.CourseWorkflowTaskControl({sessionId:'teacher-session',controlRef,additionalRequirements:'extra repair requirement',onReviewerBindingStale:()=>{staleNotices++;},onRefresh:async()=>{refreshes++;}});for(const effect of effects)effect();return tree;};
   const flush=async()=>{await new Promise(resolve=>setImmediate(resolve));return render();};
-  return {render,flush,controlRef,requests,timers,get refreshes(){return refreshes;}};
+  return {render,flush,controlRef,requests,timers,get refreshes(){return refreshes;},get staleNotices(){return staleNotices;}};
 }
 function nodes(tree){if(!tree||typeof tree!=='object')return [];if(Array.isArray(tree))return tree.flatMap(nodes);return [tree,...nodes(tree.props?.children)];}
 
@@ -72,4 +77,18 @@ test('unavailable master reports its diagnostic without falling back to a legacy
   const h=harness({ready:false});h.render();await h.flush();
   await assert.rejects(h.controlRef.current.launch({productAction:'course-beamer-deck',lessonId:'lesson',task:'make slides'}),/主流程未 Ready/);
   assert.equal(h.requests.some(item=>item.body?.action==='prepare'||item.body?.action==='run'),false);
+  h.controlRef.current.clearResolvedReviewerError();
+  const tree=h.render();
+  assert.ok(nodes(tree).some(node=>node.props?.role==='alert'&&node.props.children==='主流程未 Ready'));
+});
+
+test('reviewer recovery clears only the stale diagnostic and never starts a refused task',async()=>{
+  const h=harness({staleOnPrepare:true});h.render();await h.flush();await h.flush();
+  await assert.rejects(h.controlRef.current.launch({productAction:'course-beamer-deck',lessonId:'lesson',task:'make slides'}),/reviewer binding is stale/);
+  let tree=h.render();
+  assert.equal(h.staleNotices,1);
+  assert.ok(nodes(tree).some(node=>node.props?.role==='alert'&&String(node.props.children).includes('reviewer binding is stale')));
+  h.controlRef.current.clearResolvedReviewerError();tree=h.render();
+  assert.equal(nodes(tree).some(node=>node.props?.role==='alert'&&String(node.props.children).includes('reviewer binding is stale')),false);
+  assert.equal(h.requests.some(item=>item.body?.action==='run'),false);
 });

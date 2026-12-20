@@ -197,6 +197,37 @@ test('teacher approval prunes superseded plan, deck, receipt and review history'
   } finally { f.db.close(); }
 });
 
+test('approving a new semester revision preserves the parent of existing lessons after reopening', () => {
+  const f = planned();
+  try {
+    const original = f.host.getSnapshotForSession('teacher').semesterPlan;
+    const draft = { ...semesterDraft(f.material.materialId), rationale: 'Updated rationale' };
+    f.host.saveSemesterPlan('teacher', draft, 1);
+    const next = f.host.saveSemesterPlan('teacher', draft, 2);
+    const approved = f.host.reviewSemesterPlan('teacher', next.semesterPlanId, next.revision, 'approve', 'Approved');
+    const reopened = new CourseBuilderHost(f.db);
+    const snapshot = reopened.getSnapshotForSession('teacher');
+    assert.deepEqual(snapshot.semesterPlan, approved);
+    assert.equal(snapshot.lessonPlans[0].semesterPlanRevision, 1);
+    assert.deepEqual(reopened.exportState().semesterPlans.map(plan => plan.revision), [1, 2, 3]);
+    assert.deepEqual(reopened.exportState().semesterPlans[0], original);
+  } finally { f.db.close(); }
+});
+
+test('approving a new lesson revision preserves the parent of existing decks after reopening', () => {
+  const f = planned();
+  try {
+    const original = f.host.getSnapshotForSession('teacher').lessonPlans[0];
+    const next = f.host.saveLessonPlan('teacher', { ...lessonDraft(f.material.materialId), examples: ['Revised example'] }, 1, 1);
+    const approved = f.host.reviewLessonPlan('teacher', next.lessonPlanId, next.revision, 'approve', 'Approved');
+    const reopened = new CourseBuilderHost(f.db);
+    const snapshot = reopened.getSnapshotForSession('teacher');
+    assert.deepEqual(snapshot.lessonPlans[0], approved);
+    assert.deepEqual(snapshot.decks[0], f.deck);
+    assert.deepEqual(reopened.exportState().lessonPlans[0], original);
+  } finally { f.db.close(); }
+});
+
 test('reference imports preserve semester approval and downstream work; planning changes invalidate it', () => {
   const f = planned();
   try {

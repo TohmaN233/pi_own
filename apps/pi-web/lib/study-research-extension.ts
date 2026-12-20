@@ -10,9 +10,11 @@ import { startStudyReading, studyReadingState } from "./study-reading-service";
 import { searchExternalStudyReferences } from "./study-external-references";
 import { readStudyResultField } from "./study-result-reading";
 import { registerStudyWorkflowExtension } from "./study-workflow-extension";
+import { registerStudyLearningExtension } from "./study-learning-extension";
 
 export default function studyResearchExtension(pi: ExtensionAPI) {
   registerStudyWorkflowExtension(pi);
+  registerStudyLearningExtension(pi);
   pi.registerTool({
     name: "study_paper",
     label: "论文学习",

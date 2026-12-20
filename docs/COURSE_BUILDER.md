@@ -40,11 +40,11 @@
 
 右侧的 **Skills 与提示词** 展示项目根目录 `skills/`（可由 `PI_SKILLS_DIR` 指定）、模式组合、完整技能原文与实际加载状态。必需技能受合同约束；可选技能和系统提示词可以修改并应用，保存为当前会话的一份新快照。切换模式时自动换入对应提示词与组合，切回时恢复自己的修改。模型和推理等级也通过同一事务修改，保留原会话和历史。
 
-Pi Web 使用 SDK 1.0.0。Codex 订阅模型目录随 SDK 发布；新会话页会检查 Pi 稳定版，并可在本机一键同步四个核心包，重启后生效。账号权限与 `enabledModels` 设置仍决定可用列表。Codemode、MCP 与 tool-search 使用 Pi 原生能力，由各模式声明及会话开关决定加载；学习模式保留专用工具边界。
+Pi Web 使用 SDK 1.0.4。Codex 订阅模型目录随 SDK 发布；新会话页会检查 Pi 稳定版，并可在本机一键同步四个核心包，重启后生效。账号权限与 `enabledModels` 设置仍决定可用列表。Codemode、MCP 与 tool-search 使用 Pi 原生能力，由各模式声明及会话开关决定加载；学习模式保留专用工具边界。
 
 本功能通过普通 Pi 会话的 `course-builder` Mode Pack 加载专用插件、物理教学 Skills 及固定工作流，复用 Pi 原生对话与 LearningHarness 的 SQLite 连接。
 
-备课默认加载本项目的 `pi-caw` Workflow 插件及完整 Skill。在备课对话输入 `/caw`，点击返回的链接即可打开 Workbench；Main 使用当前对话，子节点的模型与思考等级需要在 Workbench 显式配置。开关、真实卸载和重新安装位于「设置 → 插件」。安装包随项目保存，不依赖插件开发目录。
+备课默认加载本项目固定的 `pi-caw@0.5.10` Workflow 插件及完整 Skill。在备课对话输入 `/caw`，点击返回的链接即可打开 Workbench；Main 继承当前对话模型与思考等级，默认使用独立上下文，Cooperative 节点可显式选择当前对话。子节点的模型与思考等级需要在 Workbench 显式配置。开关、真实卸载和重新安装位于「设置 → 插件」。完整安装包保存在 `apps/pi-web/host-plugins/pi-caw-0.5.10.tgz`，归档与 Skill 身份记录在 `third_party/pi-caw.json`，不依赖插件开发目录。安装包、Host 版本检查、锁文件及 Skill 镜像必须一起更新；包升级本身不授权改写用户模型绑定或现有 Workflow。
 
 ## 开始
 

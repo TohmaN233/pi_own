@@ -5,7 +5,7 @@
       "id": "course-production",
       "name": "备课生产",
       "kind": "master",
-      "sourceHash": "f42ab31ce7715b45a0486f46ba194022294124dc2c38c81737b8baf012c4d7df",
+      "sourceHash": "2cdadcdb04eb2c35eb456b8318db93a9742054310d087192522d5f76f0774711",
       "branches": [
         "analysis:new",
         "analysis:revise",

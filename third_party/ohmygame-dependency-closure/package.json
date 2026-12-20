@@ -1,0 +1,10 @@
+{
+  "name": "pi-own-ohmygame-dependency-closure",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Pinned peer dependencies omitted by the upstream Bun install",
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.31.0",
+    "yjs": "13.6.31"
+  }
+}

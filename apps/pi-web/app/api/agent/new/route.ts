@@ -5,7 +5,9 @@ import { randomUUID } from "crypto";
 import { allowFileRoot } from "@/lib/file-access";
 import { bindHarnessCourseOrDiscard, selectedCourseVersion } from "@/lib/harness-server";
 import { invalidateSessionListCache } from "@/lib/session-reader";
-import { startRpcSession } from "@/lib/rpc-manager";
+import { createGenericModePackSession, startRpcSession } from "@/lib/rpc-manager";
+import { getStartupConfig } from "@/lib/startup-config";
+import { cwdMissingBody } from "@/lib/missing-cwd";
 
 const THINKING_LEVELS = new Set<ThinkingLevel>(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
 
@@ -38,7 +40,7 @@ export async function POST(req: Request) {
     }
     if (!existsSync(cwd)) {
       return NextResponse.json({
-        error: `Directory does not exist: ${cwd}`,
+        ...cwdMissingBody(cwd),
         ...(commandType === "prompt"
           ? { code: "prompt_rejected", accepted: false }
           : {}),
@@ -46,7 +48,7 @@ export async function POST(req: Request) {
     }
 
     // Use a one-time key so startRpcSession's lock doesn't conflict with real session ids
-    const { provider, modelId, toolNames, thinkingLevel, harnessCourseVersionId, ...promptCommand } = command as { provider?: string; modelId?: string; toolNames?: string[]; thinkingLevel?: unknown; harnessCourseVersionId?: unknown; [key: string]: unknown };
+    const { provider, modelId, toolNames, thinkingLevel, harnessCourseVersionId, modePackId, ...promptCommand } = command as { provider?: string; modelId?: string; toolNames?: string[]; thinkingLevel?: unknown; harnessCourseVersionId?: unknown; modePackId?: unknown; [key: string]: unknown };
     if ((provider && !modelId) || (!provider && modelId)) {
       throw new Error("provider and modelId must be provided together");
     }
@@ -54,18 +56,34 @@ export async function POST(req: Request) {
     if (harnessCourseVersionId !== undefined && typeof harnessCourseVersionId !== "string") {
       throw new Error("harnessCourseVersionId must be a string");
     }
-    const courseVersionId = harnessCourseVersionId ?? selectedCourseVersion(req);
+    if (modePackId !== undefined && (typeof modePackId !== "string" || !modePackId.trim())) throw new Error("modePackId must be a nonempty string");
+    if (modePackId && harnessCourseVersionId) throw new Error("A mode selection cannot also bind a learner course");
+    const startup = getStartupConfig();
+    const courseVersionId = modePackId ? null : harnessCourseVersionId ?? (startup.capabilities.learningHarness ? selectedCourseVersion(req) : null);
 
     // Must be unique per request: startRpcSession coalesces concurrent callers
     // that share a key onto one session. Date.now() (ms resolution) collides for
     // requests in the same millisecond, merging two new sessions into one.
     const tempKey = `__new__${randomUUID()}`;
-    const { session, realSessionId } = await startRpcSession(tempKey, "", cwd, {
+    const courseOnly = !startup.all && startup.modules.length === 1 && startup.modules[0] === "course-builder" && !courseVersionId;
+    const selectedMode = typeof modePackId === "string" ? modePackId.trim() : courseOnly ? "course-builder" : null;
+    if (selectedMode === "course-builder" && startup.capabilities.courseWorkspace) {
+      return NextResponse.json({ error: "请先选择课程，再新建备课对话。", code: "COURSE_PROJECT_REQUIRED", accepted: false }, { status: 409 });
+    }
+    const started = selectedMode
+      ? await createGenericModePackSession(cwd, selectedMode, {
+        ...(toolNames ? { tools: toolNames } : {}),
+        ...(provider && modelId ? { provider, model: modelId } : {}),
+        ...(explicitThinkingLevel ? { thinkingLevel: explicitThinkingLevel } : {}),
+      })
+      : await startRpcSession(tempKey, "", cwd, {
       ...(toolNames ? { toolNames } : {}),
       ...(provider && modelId ? { initialModel: { provider, modelId } } : {}),
       ...(explicitThinkingLevel ? { thinkingLevel: explicitThinkingLevel } : {}),
       ...(courseVersionId ? { harnessCourseVersionId: courseVersionId } : {}),
     });
+    const { session } = started;
+    const { realSessionId } = started;
     if (courseVersionId) await bindHarnessCourseOrDiscard(session, realSessionId, courseVersionId);
 
     // Keep the files-route allowed-roots cache (see app/api/files/[...path]/route.ts)
@@ -74,6 +92,8 @@ export async function POST(req: Request) {
     allowFileRoot(cwd);
     invalidateSessionListCache();
 
+    // Answers before session_start has finished when it waits on an extension dialog (#1678):
+    // the page opens the event stream that shows the dialog only once this reply names the id.
     const state = await session.send({ type: "get_state" }) as {
       model?: { id: string; provider: string };
       thinkingLevel?: string;

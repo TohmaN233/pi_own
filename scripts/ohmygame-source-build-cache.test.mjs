@@ -1,0 +1,30 @@
+import assert from "node:assert/strict";
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { inspectOhMyGameSourceBuildCache, retireOhMyGameSourceBuildCache } from "./ohmygame-source-build-cache.mjs";
+
+test("only inspected build caches can be retired, and pinned source stays readable", async t => {
+	const directory = await realpath(await mkdtemp(join(tmpdir(), "pi-ohmygame-build-cache-")));
+	t.after(() => rm(directory, { recursive: true, force: true }));
+	const revision = "a".repeat(40), source = join(directory, revision), modules = join(source, "node_modules");
+	await mkdir(modules, { recursive: true });
+	await writeFile(join(source, "bun.lock"), "pinned");
+	const manifest = join(source, ".pi-own-source-manifest.json");
+	await writeFile(manifest, JSON.stringify({ revision, files: [{ path: "node_modules/pinned/input" }] }));
+	await assert.rejects(inspectOhMyGameSourceBuildCache(source), /overlaps pinned source/u);
+	await writeFile(manifest, JSON.stringify({ revision, files: [{ path: "bun.lock" }] }));
+	const plan = await inspectOhMyGameSourceBuildCache(source);
+	await rename(modules, join(source, "old-build"));
+	await mkdir(modules);
+	await assert.rejects(retireOhMyGameSourceBuildCache(source, plan), /cache was replaced/u);
+	const outside = join(directory, "shared");
+	await mkdir(outside);
+	await writeFile(join(outside, "keep.txt"), "shared dependency");
+	await symlink(outside, join(modules, "linked-package"), process.platform === "win32" ? "junction" : "dir");
+	await retireOhMyGameSourceBuildCache(source, await inspectOhMyGameSourceBuildCache(source));
+	assert.equal(await readFile(join(source, "bun.lock"), "utf8"), "pinned");
+	assert.equal(await readFile(join(outside, "keep.txt"), "utf8"), "shared dependency");
+	assert.equal((await inspectOhMyGameSourceBuildCache(source)).length, 0);
+});

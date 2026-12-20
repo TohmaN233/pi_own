@@ -26,6 +26,14 @@ test("later-lesson teaching methods stay in the selected native Workflow branch"
   assert.ok(lessonBranch, "the selected new-lesson branch has its own teaching prompt");
   assert.match(lessonBranch.prompt_template, /Earlier scheduled concepts are background, not invented completed learner performance/u);
   assert.match(lessonBranch.prompt_template, /approved prerequisites, schedule and materials/u);
+  const speech = /禁止 meta 用语发言，禁止防御性发言/u;
+  const authors = workflowPackage.snapshot.workflow.nodes.filter((node) => node.type === "agent");
+  assert.equal(authors.length, 25);
+  assert.ok(authors.every((node) => speech.test(node.prompt_template)), "every course production author forbids meta-language and defensive speech");
+  const study = (await readBundledDomainWorkflows()).find((entry) => entry.id === "study-explanation");
+  const studyAuthors = JSON.parse(readFileSync(study.packagePath, "utf8")).snapshot.workflow.nodes.filter((node) => node.type === "agent");
+  assert.equal(studyAuthors.length, 1);
+  assert.match(studyAuthors[0].prompt_template, speech);
   assert.match(COURSE_BUILDER_DRAFT.systemPrompt, /Only that branch loads its full teaching methods/u);
   assert.doesNotMatch(COURSE_BUILDER_DRAFT.systemPrompt, /Earlier scheduled concepts are background/u, "teaching methods are loaded conditionally from the selected Workflow branch");
 });

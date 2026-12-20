@@ -11,10 +11,10 @@ export function ProjectConversations({ sessionId }: { sessionId: string }) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
-  const reload = useCallback(async () => { setData(await readProjects()); }, []);
+  const reload = useCallback(async () => { setData(await readProjects(undefined, sessionId)); }, [sessionId]);
   useEffect(() => {
     const controller = new AbortController();
-    readProjects(controller.signal).then(setData).catch((cause) => { if (!controller.signal.aborted) setError(String(cause)); });
+    readProjects(controller.signal, sessionId).then(setData).catch((cause) => { if (!controller.signal.aborted) setError(String(cause)); });
     return () => controller.abort();
   }, [sessionId]);
   const projectId = data?.conversations.find((item) => item.id === sessionId)?.projectId;

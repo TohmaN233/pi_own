@@ -13,9 +13,8 @@ if (!context.sessionId || !context.snapshotId || !context.nonce || !context.pare
 }
 
 interface PendingRequest {
-  resolve(response: Response): void;
-  reject(error: Error): void;
-  timer: ReturnType<typeof setTimeout>;
+  receive(data: Record<string, unknown>): void;
+  fail(error: Error): void;
 }
 const requests = new Map<string, PendingRequest>();
 const streams = new Map<string, PortableEventSource>();
@@ -66,16 +65,7 @@ window.addEventListener("message", (event) => {
     return;
   }
   if (data.type === "api-response" && typeof data.requestId === "string") {
-    const pending = requests.get(data.requestId);
-    if (!pending) return;
-    requests.delete(data.requestId);
-    clearTimeout(pending.timer);
-    if (typeof data.error === "string") { pending.reject(new Error(data.error)); return; }
-    if (typeof data.status !== "number" || !Array.isArray(data.headers) || !(data.body instanceof ArrayBuffer)) {
-      pending.reject(new Error("Portable API bridge returned an invalid response")); return;
-    }
-    try { pending.resolve(new Response(data.status === 204 || data.status === 205 || data.status === 304 ? null : data.body, { status: data.status, statusText: typeof data.statusText === "string" ? data.statusText : "", headers: data.headers as [string, string][] })); }
-    catch (error) { pending.reject(error instanceof Error ? error : new Error(String(error))); }
+    requests.get(data.requestId)?.receive(data);
   }
   if ((data.type === "sse-message" || data.type === "sse-error") && typeof data.streamId === "string") {
     streams.get(data.streamId)?.receive(data.type, typeof data.payload === "string" ? data.payload : "");
@@ -103,25 +93,96 @@ export async function installPortableFrontendBridge(): Promise<void> {
     const url = new URL(request.url);
     if (url.origin !== context.parentOrigin || !url.pathname.startsWith("/api/")) return nativeFetch(input, init);
     if (request.signal.aborted) throw request.signal.reason ?? new DOMException("Aborted", "AbortError");
+    if (requests.size >= 32) throw new Error("Portable API concurrent request limit reached");
     const requestId = crypto.randomUUID();
     const body = request.method === "GET" || request.method === "HEAD" ? null : await request.arrayBuffer();
+    if (body && body.byteLength > 128 * 1024 * 1024) throw new Error("Portable API request exceeds 128 MiB");
+    if (request.signal.aborted) throw request.signal.reason ?? new DOMException("Aborted", "AbortError");
     return new Promise<Response>((resolve, reject) => {
-      const abort = () => {
-        const pending = requests.get(requestId);
-        if (!pending) return;
+      let finished = false;
+      let headersReceived = false;
+      let port: MessagePort | null = null;
+      let streamController: ReadableStreamDefaultController<Uint8Array> | null = null;
+      let completePull: (() => void) | null = null;
+      const dispose = () => {
+        finished = true;
         requests.delete(requestId);
-        clearTimeout(pending.timer);
-        post({ type: "api-abort", requestId });
-        reject(request.signal.reason instanceof Error ? request.signal.reason : new DOMException("Aborted", "AbortError"));
+        clearTimeout(timer);
+        request.signal.removeEventListener("abort", abort);
+        if (port) { port.onmessage = null; port.onmessageerror = null; port.close(); }
+        completePull?.();
+        completePull = null;
       };
-      const timer = setTimeout(() => {
-        requests.delete(requestId);
-        post({ type: "api-abort", requestId });
-        reject(new Error(`Portable API request timed out: ${url.pathname}`));
-      }, 120_000);
-      requests.set(requestId, { resolve: (response) => { request.signal.removeEventListener("abort", abort); resolve(response); }, reject: (error) => { request.signal.removeEventListener("abort", abort); reject(error); }, timer });
+      const fail = (error: Error) => {
+        if (finished) return;
+        if (headersReceived) streamController?.error(error);
+        else reject(error);
+        try { post({ type: "api-abort", requestId }); }
+        catch (postError) { console.error("[mode-pack] portable API abort could not reach Host", { requestId, error: String(postError) }); }
+        finally { dispose(); }
+      };
+      const abort = () => fail(request.signal.reason instanceof Error ? request.signal.reason : new DOMException("Aborted", "AbortError"));
+      // Only waiting for headers times out. A consuming SSE connection can live
+      // indefinitely, with its abort listener retained through body completion.
+      const timer = setTimeout(() => fail(new Error(`Portable API request timed out: ${url.pathname}`)), 120_000);
+      requests.set(requestId, {
+        fail,
+        receive(data) {
+          if (finished) return;
+          if (typeof data.error === "string") { fail(new Error(data.error)); return; }
+          if (headersReceived || typeof data.status !== "number" || !Array.isArray(data.headers)) { fail(new Error("Portable API bridge returned an invalid response")); return; }
+          try {
+            const options = { status: data.status, statusText: typeof data.statusText === "string" ? data.statusText : "", headers: data.headers as [string, string][] };
+            if (data.body === null || data.body instanceof ArrayBuffer) {
+              const response = new Response([204, 205, 304].includes(data.status) ? null : data.body, options);
+              resolve(response);
+              dispose();
+              return;
+            }
+            if (!(data.port instanceof MessagePort)) throw new Error("Portable API bridge returned no response stream");
+            port = data.port;
+            // A byte-bounded prefix lets short, unread responses reach EOF and
+            // release their bridge slot. The queue still applies backpressure
+            // to long responses and can overshoot by at most one 64 KiB chunk.
+            const stream = new ReadableStream<Uint8Array>({
+              start(controller) { streamController = controller; },
+              pull() {
+                return new Promise<void>((done) => {
+                  completePull = done;
+                  port!.postMessage({ type: "pull" });
+                });
+              },
+              cancel() {
+                if (finished) return;
+                try { post({ type: "api-abort", requestId }); }
+                finally { dispose(); }
+              },
+            }, { highWaterMark: 64 * 1024, size: (chunk) => chunk.byteLength });
+            port.onmessage = (event: MessageEvent) => {
+              if (finished) return;
+              const message = event.data;
+              if (message?.type === "error" && typeof message.error === "string") {
+                fail(message.name === "AbortError" ? new DOMException(message.error, "AbortError") : new Error(message.error));
+              } else if (message?.type === "end") {
+                streamController!.close();
+                dispose();
+              } else if (message?.type === "chunk" && message.body instanceof ArrayBuffer && message.body.byteLength <= 64 * 1024 && completePull) {
+                streamController!.enqueue(new Uint8Array(message.body));
+                completePull();
+                completePull = null;
+              } else fail(new Error("Portable API bridge returned an invalid stream message"));
+            };
+            port.onmessageerror = () => fail(new Error("Portable API stream message could not be decoded"));
+            const response = new Response(stream, options);
+            headersReceived = true;
+            clearTimeout(timer);
+            resolve(response);
+          } catch (error) { fail(error instanceof Error ? error : new Error(String(error))); }
+        },
+      });
       request.signal.addEventListener("abort", abort, { once: true });
-      post({ type: "api-request", requestId, url: `${url.pathname}${url.search}`, method: request.method, headers: [...request.headers], body }, body ? [body] : []);
+      try { post({ type: "api-request", requestId, url: `${url.pathname}${url.search}`, method: request.method, headers: [...request.headers], body, responseMode: "stream" }, body ? [body] : []); }
+      catch (error) { fail(error instanceof Error ? error : new Error(String(error))); }
     });
   };
   window.EventSource = PortableEventSource as unknown as typeof EventSource;
@@ -141,6 +202,11 @@ export async function installPortableFrontendBridge(): Promise<void> {
     rejectStorage = null;
   }
 }
+
+window.addEventListener("pagehide", () => {
+  for (const request of requests.values()) request.fail(new DOMException("Portable frontend detached", "AbortError"));
+  for (const stream of streams.values()) stream.close();
+});
 
 class PortableEventSource {
   static readonly CONNECTING = 0;

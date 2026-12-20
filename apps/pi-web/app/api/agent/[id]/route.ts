@@ -3,6 +3,8 @@ import type { SessionManager as PiSessionManager } from "@earendil-works/pi-codi
 import { inheritHarnessSessionFileOrDiscard, reconcileHarnessSession } from "@/lib/harness-server";
 import { resolveSessionPath } from "@/lib/session-reader";
 import { startRpcSession, getRpcSession, setRpcSessionTools } from "@/lib/rpc-manager";
+import { cwdMissingBody, missingCwdFromBody } from "@/lib/missing-cwd";
+import { EXTENSION_REPORTED_CODE } from "@/lib/agent-client";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
@@ -84,18 +86,22 @@ export async function POST(
     return NextResponse.json({ success: true, data: result });
   } catch (error) {
     console.error("[pi-web] Harness-aware agent command failed", { sessionId: id, commandType, error });
+    const missingCwd = missingCwdFromBody(error);
+    const status = (error as { status?: number } | null)?.status;
     return NextResponse.json({
       error: error instanceof Error ? error.message : String(error),
+      ...(missingCwd ? cwdMissingBody(missingCwd) : {}),
+      ...((error as { code?: unknown } | null)?.code === EXTENSION_REPORTED_CODE ? { code: EXTENSION_REPORTED_CODE } : {}),
       ...(commandType === "prompt" && !promptAccepted
         ? { code: "prompt_rejected", accepted: false }
         : {}),
-    }, { status: 500 });
+    }, { status: status === 404 ? status : 500 });
   }
 }
 
 // GET /api/agent/[id] - Get current agent state
 export async function GET(
-  _req: Request,
+  req: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
   const { id } = await params;
@@ -107,7 +113,8 @@ export async function GET(
     }
 
     reconcileHarnessSession(session.inner.sessionManager);
-    const state = await session.send({ type: "get_state" });
+    const state = await session.send({ type: "get_state" }) as Record<string, unknown>;
+    if (new URL(req.url).searchParams.get("systemPrompt") === "0") delete state.systemPrompt;
     return NextResponse.json({ running: true, state });
   } catch (error) {
     console.error("[pi-web] failed to read Harness-aware agent state", { sessionId: id, error });

@@ -1,8 +1,11 @@
+import { startupRouteRefusal } from "@/lib/startup-route-admission";
 import { NextResponse } from "next/server";
 import { getLearningHarness, HARNESS_COURSE_COOKIE } from "@/lib/harness-server";
 import { harnessHttpStatus, logHarnessOperationalError } from "@/lib/harness-http";
 
 export async function POST(request: Request) {
+  const startupRefusal = startupRouteRefusal("/api/harness"); if (startupRefusal) return startupRefusal;
+
   try {
     const body = await request.json() as { courseVersionId?: unknown };
     if (typeof body.courseVersionId !== "string") {
