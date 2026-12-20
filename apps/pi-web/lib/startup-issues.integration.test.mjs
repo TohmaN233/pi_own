@@ -86,7 +86,8 @@ test("a broken extension, a conflict and a throwing session_start reach every st
   first.stop();
   const messages = first.notices.map((notice) => `${notice.type}: ${notice.message}`);
   assert.equal(messages.length, 3, messages.join("\n"));
-  assert.match(messages[0], /^error: .*broken\.js: Failed to load extension:/s);
+  assert.match(messages[0], /^error: .*Failed to load extension:/s);
+  assert.ok(messages[0].replaceAll("\\", "/").includes(join(dir, "extensions", "broken.js").replaceAll("\\", "/")), messages[0]);
   assert.equal(messages[1], `error: ${pkgB}: Tool "dupe" conflicts with ${pkgA}`);
   assert.equal(messages[2], `error: Extension "${join(dir, "extensions", "throws.js")}" error: start boom`);
 

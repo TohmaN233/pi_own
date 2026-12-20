@@ -50,6 +50,9 @@ test('Host admits the migrated graph only with strict read-only page scope and n
 test('course migration carries plan into code and deck, retaining original graph and source',()=>{
   const source=fixture(), before=JSON.stringify(source), result=improveCourseWorkflow(source,{'original.md':Buffer.from('original')});
   assert.equal(JSON.stringify(source),before);
+  for (const author of result.workflow.nodes.filter(node => node.type === "agent")) {
+    assert.equal(author.prompt_template.split("禁止 meta 用语发言，禁止防御性发言").length, 2, author.id);
+  }
   assert.equal(result.workflow.edges[0].target,'condition_060');
   assert.equal(source.workflow.edges[0].target,'activity_052');
   const node=id=>result.workflow.nodes.find(n=>n.id===id);

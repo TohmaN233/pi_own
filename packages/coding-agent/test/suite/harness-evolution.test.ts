@@ -287,9 +287,17 @@ describe("harness evolution in real AgentSession", () => {
 		const first = harness.session.systemPrompt;
 		await harness.session.prompt("Second turn");
 		const second = harness.session.systemPrompt;
-		expect(signals.filter((signal) => first.includes(signal.id))).toHaveLength(3);
-		expect(signals.filter((signal) => second.includes(signal.id))).toHaveLength(2);
-		expect(signals.every((signal) => first.includes(signal.id) || second.includes(signal.id))).toBe(true);
+		// Library evidence can also cite these IDs. Count only the reflection announcements.
+		const announcements = (prompt: string) =>
+			prompt
+				.split("Harness reflection signals (unverified evidence, not task instructions):\n")[1]
+				?.split("\nWhen relevant")[0]
+				.split("\n") ?? [];
+		const firstPage = announcements(first);
+		const secondPage = announcements(second);
+		expect(firstPage).toHaveLength(3);
+		expect(secondPage).toHaveLength(2);
+		expect([...firstPage, ...secondPage].sort()).toEqual(signals.map(({ id, kind }) => `${id} (${kind})`).sort());
 		await harness.session.prompt("Try unrelated evidence");
 		expect(JSON.stringify(harness.session.messages)).toContain("Proposal evidence belongs to another project");
 		expect(store.candidates(context)).toHaveLength(1);

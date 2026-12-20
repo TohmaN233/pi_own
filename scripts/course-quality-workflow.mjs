@@ -1,5 +1,15 @@
 import { readFileSync } from "node:fs";
 
+export const speechConstraint='Speech constraint: 禁止 meta 用语发言，禁止防御性发言. Write the product itself. Do not narrate this node, the prompt, the schema, your role, or the production process. Do not preview, apologize, self-refer as a model or assistant, or add hedges such as 仅供参考, 请老师自行判断, 可能不准确, or 我无法保证. A real source gap or unresolved conflict is one concrete limitation in the required field, not a disclaimer. Supported claims stay direct.';
+
+export function ensureCourseAuthorSpeech(workflow) {
+  for (const author of workflow.nodes.filter(node => node.type === "agent")) {
+    if (!author.prompt_template.includes("禁止 meta 用语发言，禁止防御性发言")) {
+      author.prompt_template += "\n" + speechConstraint;
+    }
+  }
+}
+
 /** Explicit editor migration. No live writes, model calls or package publication on import. */
 export const COURSE_SLIDE_DESIGN_RESOURCE = "workflow-assets/references/slide-design.md";
 export const COURSE_SLIDE_DESIGN_GUIDANCE = readFileSync(new URL("../docs/course-workflows/methods/slide-design.md", import.meta.url), "utf8");
@@ -89,6 +99,7 @@ export function improveCourseWorkflow(snapshot, originalResources, options = {})
     n.resources = [...new Set([...(n.resources ?? []), guidePath, ...(n.id === "activity_052" ? [] : [COURSE_SLIDE_DESIGN_RESOURCE]), ...roles.map(role => COURSE_BEAMER_METHOD_RESOURCES[role])])];
     if (!["activity_050", "activity_052", "activity_055", "activity_056"].includes(n.id)) n.prompt_template += `\nRead workflow-assets/references/course-quality.md, workflow-assets/references/slide-design.md and the complete applicable methods: ${roles.map(role => COURSE_BEAMER_METHOD_RESOURCES[role]).join(", ")}. Include example-by-example computation requirements and the intended visual purpose, focal relationships, notation introduction, teaching sequence and usable learner-work space in the existing lesson notes/visualRequests fields, not new Host identity fields. This branch does not receive framePlan from the separate deck planner. Preserve teaching content and independent numerical checks. State concepts, definitions, contrasts, and derivations directly. A blank is only a concrete example calculation, and one lecture keeps only a few. Do not add a concept blank or a closing blank just to pose a question. Do not replace an example blank with its numerical answer. Preserve an existing example blank unless the teacher asked to fill it. Do not add upstream interviews, approval gates or unconfigured agents.`;
   }
+  ensureCourseAuthorSpeech(workflow);
   addLocalCourseRepairLoops(workflow);
   if (options.qualityGate === true) addCourseQualityGate(workflow, options.toolContracts);
   workflow.status = "draft";
@@ -175,6 +186,7 @@ export function ensurePageRepairWorkerContract(workflow) {
     repairChecklist:{path:'/loops/slide-deck-repair/feedback/quality/repairChecklist',default:[]},
   };
   repair.prompt_template = 'Repair only the Host-supplied frames in pageScope.targets. The target source is already supplied; use other context only if necessary. Return exactly one complete replacement frame per target as result.pages, in the same order. Preserve the teaching content and fix the cited defects. Do not write files or return a whole deck, preamble, other page, shared state or additional content. The Host merges these fragments into the exact reviewed baseline.';
+  ensureCourseAuthorSpeech(workflow);
   return workflow;
 }
 

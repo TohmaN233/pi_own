@@ -31,7 +31,7 @@ export interface CourseQualityReviewContext {
 }
 export interface CourseQualityReviewResult {
   reportId: string; reportPath: string; artifactSha256: string; quality: number | null; valid: boolean; summary: string;
-  feedback?: { dimension: string; code: string; severity?: string; message: string; evidence: unknown[] }[];
+  feedback?: { dimension: string; code: string; severity?: string; message: string; requiredChange?: string; evidence: unknown[] }[];
   repairScope?: "deck" | "code" | "plan" | "evidence-unavailable" | "review-unassessed";
   diagnosticCode?: string;
   repairTargets?: {findingIndex:number;scope:"deck"|"code"|"plan";rationale:string;executionReference?:string;requirementId?:string;files?:{path:string;sha256:string}[]}[];
@@ -345,7 +345,9 @@ export function createCourseQualityReviewer(dependencies: Dependencies) {
         const genuineIssues=[...new Map([...findings,...Object.values(score.dimensions).flatMap(dimension=>dimension.issues),...score.blockers].map(finding=>[hash({dimension:finding.dimension,code:finding.code,message:finding.message,evidence:finding.evidence}),finding])).values()];
         const result: CourseQualityReviewResult = { reportId, reportPath, artifactSha256, quality: score.quality, valid: score.valid,
           summary: `${scoredFeedback}${statedReason}${repairTargets.length ? `\nRepair assessment: ${repairTargets.map(target => `${target.scope}: ${target.rationale.slice(0,1000)}`).join("; ")}` : ""}\nObservation evidence only; paired evaluation and adoption qualification are not established.`,
-          feedback: genuineIssues.map(finding => ({ dimension: String(finding.dimension), code: finding.code.slice(0,200), severity: finding.severity, message: finding.message.slice(0, 1500), evidence: finding.evidence.map(location => Object.fromEntries(Object.entries(location).map(([key,value]) => [key,typeof value === "string" ? value.slice(0,700) : value]))) })),
+          feedback: genuineIssues.map(finding => ({ dimension: String(finding.dimension), code: finding.code.slice(0,200), severity: finding.severity, message: finding.message.slice(0, 1500),
+            ...("requiredChange" in finding && typeof finding.requiredChange === "string" ? { requiredChange: finding.requiredChange } : {}),
+            evidence: finding.evidence.map(location => Object.fromEntries(Object.entries(location).map(([key,value]) => [key,typeof value === "string" ? value.slice(0,700) : value]))) })),
           repairScope,repairTargets:repairTargets.map(target => ({...target,rationale:target.rationale.slice(0,1000)})) };
         const report = { schemaVersion: 1, identity, frozen, pages: pages.map(({ data: _data, ...page }) => page), reviewer: review,
           scorerInput: input, score, result, executionReferenceResolutions, consistencyUnassessedReason: reason ?? null,usedRawResponse,assessmentAttempts,assessmentStatus:"assessed", pairedEvaluation: "not-established", adoption: "not-authorized", completedAt: new Date().toISOString() };

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { createJiti } from "jiti";
 
-test("ordinary and Mode Pack sessions use the same isolated PowerShell tool", { timeout: 90000 }, async t => {
+test("ordinary and Mode Pack sessions use the same isolated platform shell", { timeout: 90000 }, async t => {
   const root = mkdtempSync(join(tmpdir(), "pi-powershell-host-"));
   const cwd = join(root, "project"), agent = join(root, "agent"), skills = join(root, "skills");
   mkdirSync(cwd); mkdirSync(agent); cpSync(new URL("../../../skills/", import.meta.url), skills, { recursive: true });
@@ -36,23 +36,26 @@ test("ordinary and Mode Pack sessions use the same isolated PowerShell tool", { 
   assert.equal(source(ordinary.session), expected);
   const mode = await rpc.createGenericModePackSession(cwd, "general", { tools: ["read", "powershell"] });
   assert.equal(source(mode.session), expected);
-  assert.ok(mode.session.inner.getActiveToolNames().includes("powershell"));
   globalThis.__piStartupConfig = parseStartupConfig("general");
   const singleMode = await rpc.createGenericModePackSession(cwd, "general", { tools: ["read", "powershell"] });
   assert.equal(source(singleMode.session), expected);
-  assert.ok(singleMode.session.inner.getActiveToolNames().includes("powershell"));
   const withoutShell = await rpc.createGenericModePackSession(cwd, "general", { tools: ["read"] });
-  assert.ok(!withoutShell.session.inner.getActiveToolNames().includes("powershell"), "the isolation extension must not turn on an unselected tool");
-  if (process.platform === "win32") {
-    for (const session of [ordinary.session, mode.session, singleMode.session]) {
-      const extension = session.inner.resourceLoader.getExtensions().extensions.find(item => item.path === expected);
-      const tool = extension.tools.get("powershell").definition;
-      const command = 'if ((Test-Path Env:PI_WEB_PASSWORD) -or (Test-Path Env:PORT) -or (Test-Path Env:NEXT_PRIVATE_FIXTURE)) { "leaked" } else { "clean" }';
-      const result = await tool.execute("probe", { command }, undefined, undefined, { cwd, sessionManager: session.inner.sessionManager });
-      assert.match(result.content[0].text, /clean/u);
-      assert.doesNotMatch(result.content[0].text, /leaked/u);
-    }
+  const windows = process.platform === "win32";
+  const shell = windows ? "powershell" : "bash";
+  const shellSource = windows ? expected : "<inline:pi-web-project-command-environment>";
+  for (const session of [ordinary.session, mode.session, singleMode.session]) {
+    assert.deepEqual(session.inner.getActiveToolNames().filter(name => name === "bash" || name === "powershell"), [shell]);
+    const extension = session.inner.resourceLoader.getExtensions().extensions.find(item => item.path === shellSource);
+    const tool = extension.tools.get(shell).definition;
+    const command = windows
+      ? 'if ((Test-Path Env:PI_WEB_PASSWORD) -or (Test-Path Env:PORT) -or (Test-Path Env:NEXT_PRIVATE_FIXTURE)) { "leaked" } else { "clean" }'
+      : 'if [ -n "${PI_WEB_PASSWORD-}${PORT-}${NEXT_PRIVATE_FIXTURE-}" ]; then echo leaked; else echo clean; fi';
+    const result = await tool.execute("probe", { command }, undefined, undefined, { cwd, sessionManager: session.inner.sessionManager });
+    assert.match(result.content[0].text, /clean/u);
+    assert.doesNotMatch(result.content[0].text, /leaked/u);
   }
+  assert.ok(!withoutShell.session.inner.getActiveToolNames().some(name => name === "powershell" || name === "bash"),
+    "the isolation extension must not turn on an unselected tool");
 });
 
 test("a user PowerShell extension keeps its own registration and unrelated errors", async () => {

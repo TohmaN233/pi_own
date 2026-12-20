@@ -160,7 +160,17 @@ test("integrity accepts an internal npm .bin symlink and still detects changed t
     'fs.mkdirSync(path.join(process.cwd(),"node_modules",".bin"),{recursive:true});fs.symlinkSync("../fixture-link/index.js",path.join(process.cwd(),"node_modules",".bin","fixture-link"));fs.writeFileSync(path.join(process.cwd(),"package-lock.json"),JSON.stringify({packages}));',
   ].join("\n")); process.env.npm_execpath = fakeNpm;
   t.after(() => { if (previous.agent === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = previous.agent; if (previous.npm === undefined) delete process.env.npm_execpath; else process.env.npm_execpath = previous.npm; removeFixtureTree(root, root); });
-  const archive = { packageContentHash: `sha256:${"d".repeat(64)}`, files: [], resources: [{ kind: "extension", id: "fixture.link", source: { type: "npm", package: "fixture-link", version: "1.0.0", integrity: "sha512-YQ==", entries: ["index.js"] } }] };
+  const archive = createPortableModePackage({
+    definition: {
+      version: 1, modePackId: "custom.npm-link-fixture", revision: 1, title: "Npm link fixture", description: "Portable npm link fixture",
+      category: "general", role: "general", runtimeMode: "general", provider: null, model: null, thinkingLevel: "medium",
+      externalKnowledgePolicy: "allow", courseRequired: false, tools: ["read"], components: [], systemPrompt: "Test local npm links.", instructions: [],
+    },
+    frontend: null, projectCapabilities: [], targetPlatform: { os: process.platform, arch: process.arch },
+    externalDependencies: [], files: [],
+    resources: [{ kind: "extension", id: "fixture.link", delivery: "system-instruction", contentHash: contentHash("fixture-link"),
+      source: { type: "npm", package: "fixture-link", version: "1.0.0", integrity: "sha512-YQ==", entries: ["index.js"] } }],
+  });
   const selection = { resources: [{ kind: "extension", id: "fixture.link", enabled: true }] };
   const target = await ensurePortableModePackageInstalled(archive, selection);
   assert.ok(existsSync(join(target, "node_modules", ".bin", "fixture-link")));

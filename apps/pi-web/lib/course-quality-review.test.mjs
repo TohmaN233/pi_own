@@ -87,11 +87,12 @@ test("a major text-stack layout finding remains blocking and is tied to concrete
     { page: 1, focalElement: "No main element; all five full-width sentences compete equally", compositionAssessment: "Five full-width sentences start at the top with equal emphasis. No group or focal object sets a reading order; most of the lower page is unused without a learner-work purpose." },
     { page: 2, focalElement: "Closing question", compositionAssessment: "The final question is separated from prior explanation and uses the remaining open space for reflection." },
   ];
-  f.output.findings.push({ dimension: "layout", code: "TEXT_STACK_WITH_DEAD_SPACE", severity: "major", message: "Repeated full-width, top-aligned sentences have no visual hierarchy and leave a large lower area unused without a learning purpose.", evidence: [{ kind: "visual", page: 1, observation: "Five equal-weight sentences align at the top; no focal element distinguishes them, while the lower half is blank and has no work prompt." }] });
+  f.output.findings.push({ dimension: "layout", code: "TEXT_STACK_WITH_DEAD_SPACE", severity: "major", message: "Repeated full-width, top-aligned sentences have no visual hierarchy and leave a large lower area unused without a learning purpose.", requiredChange: "Group the sentences around a focal example and align the explanation with it.", evidence: [{ kind: "visual", page: 1, observation: "Five equal-weight sentences align at the top; no focal element distinguishes them, while the lower half is blank and has no work prompt." }] });
   const result = await f.review({ deckId: "deck", requestKey: "text-stack-layout" }, f.context);
   const report = JSON.parse(await readFile(result.reportPath, "utf8"));
   assert.equal(result.valid, false);
   assert.equal(report.score.dimensions.layout.score, 2);
+  assert.equal(courseRepairChecklist(result.feedback)[0].requiredChange, f.output.findings[0].requiredChange);
   assert.ok(report.score.blockers.some(finding => finding.code === "TEXT_STACK_WITH_DEAD_SPACE"));
   assert.deepEqual(report.reviewer.layoutAudit.map(item => item.page), [1, 2]);
   assert.equal(report.scorerInput.review.findings[0].evidence[0].kind, "review");
@@ -166,7 +167,7 @@ test("semantic computation defects route by grounded repair target even after er
   for(const scope of ['code','deck']) {
     const f=await fixture(t,{dependencies:{codeEvidence:async()=>({status:'available',executions:[{executionError:false,source,output}]})}});
     f.output.computationalContent=true;f.output.executionEvidenceSufficient=true;
-    f.output.findings.push({dimension:'planCodeSlideConsistency',code:'WRONG_NULL_GENERATOR',severity:'major',message:'The generator uses the wrong H0 despite completing successfully.',evidence:[{kind:'slide',page:1,excerpt:'compare ranks'}]});
+    f.output.findings.push({dimension:'planCodeSlideConsistency',code:'WRONG_NULL_GENERATOR',severity:'major',message:'The generator uses the wrong H0 despite completing successfully.',requiredChange: "Regenerate the sample under the specified null hypothesis and rerun the calculation.", evidence:[{kind:'slide',page:1,excerpt:'compare ranks'}]});
     f.output.repairTargets=[{findingIndex:0,scope,rationale:scope==='code'?'The frozen Rmd implements a wrong null.':'Verified outputs are correct; only the slide describes a wrong null.',...(scope==='code'?{executionReference:source.path}:{})}];
     const result=await f.review({deckId:'deck',requestKey:`semantic-${scope}`,taskId:'exact-task'},f.context);
     assert.equal(result.valid,false);assert.equal(result.repairScope,scope);
@@ -181,7 +182,7 @@ test("dependency repair rejects absent classifications, unknown and ambiguous ex
   const a={path:'/one/generator.Rmd',sha256:sha('one')},b={path:'/two/generator.Rmd',sha256:sha('two')};
   const f=await fixture(t,{dependencies:{codeEvidence:async()=>({status:'available',executions:[{executionError:false,source:a},{executionError:false,source:b}]})}});
   f.output.computationalContent=true;f.output.executionEvidenceSufficient=true;
-  f.output.findings.push({dimension:'planCodeSlideConsistency',code:'BAD_GENERATOR',severity:'major',message:'Executed generator is inconsistent.',evidence:[{kind:'plan',requirementId:'examples-1'}]});
+  f.output.findings.push({dimension:'planCodeSlideConsistency',code:'BAD_GENERATOR',severity:'major',message:'Executed generator is inconsistent.',requiredChange: "Use the generator from the approved example and refresh the output.", evidence:[{kind:'plan',requirementId:'examples-1'}]});
   const request={deckId:'deck',taskId:'exact-task'};
   await assert.rejects(f.review({...request,requestKey:'missing-target'},f.context),/must classify the repair target for computational finding 0/);
   f.output.repairTargets=[{findingIndex:0,scope:'plan',rationale:'Correct the example sentence.',requirementId:'examples-1'},{findingIndex:0,scope:'plan',rationale:'Correct the exercise sentence.',requirementId:'exercises-1'}];
@@ -202,7 +203,7 @@ test("missing genuine computation evidence is explicit unmet evidence rather tha
 
 test("slide defects remain a deck repair when computational evidence is missing",async t=>{
   const f=await fixture(t);f.output.computationalContent=true;f.output.executionEvidenceSufficient=false;
-  f.output.findings.push({dimension:'layout',code:'CLIPPED_LINE',severity:'major',message:'The final sentence crosses the page edge.',evidence:[{kind:'visual',page:1,observation:'The last line is cut off at the bottom edge.'}]});
+  f.output.findings.push({dimension:'layout',code:'CLIPPED_LINE',severity:'major',message:'The final sentence crosses the page edge.',requiredChange: "Reflow the final sentence inside the lower margin.", evidence:[{kind:'visual',page:1,observation:'The last line is cut off at the bottom edge.'}]});
   f.output.repairTargets=[{findingIndex:0,scope:'plan',rationale:'A frozen sentence is too strong.',requirementId:'examples-1'}];
   const result=await f.review({deckId:'deck',requestKey:'deck-despite-missing-evidence',taskId:'exact-task'},f.context);
   assert.equal(result.valid,false);assert.equal(result.repairScope,'deck');
@@ -262,7 +263,7 @@ test("minor plan and code caveats retain their score and feedback without escala
     const result=await f.review({deckId:'deck',requestKey:`minor-${scope}`,taskId:'exact-task'},f.context);
     assert.equal(result.valid,true);assert.equal(result.quality,0.958333);assert.equal(result.repairScope,'deck');
     assert.equal(result.repairTargets[0].scope,scope);assert.equal(result.feedback[0].code,'MINOR_QUALIFICATION');
-    f.output.findings.push({dimension:'requiredCoverage',code:'MAJOR_DECK_OMISSION',severity:'major',message:'A required illustration is missing from the deck.',evidence:[{kind:'plan',requirementId:'visualRequests-1'}]});
+    f.output.findings.push({dimension:'requiredCoverage',code:'MAJOR_DECK_OMISSION',severity:'major',message:'A required illustration is missing from the deck.',requiredChange: "Insert the requested illustration next to its explanation.", evidence:[{kind:'plan',requirementId:'visualRequests-1'}]});
     const repair=await f.review({deckId:'deck',requestKey:`major-deck-minor-${scope}`,taskId:'exact-task'},f.context);
     assert.equal(repair.valid,false);assert.equal(repair.repairScope,'deck');assert.equal(repair.repairTargets[0].scope,scope);
   }
@@ -315,7 +316,7 @@ test("saved real pilot proves deck routing while invalid reviewer quotations sta
 test("usable execution and actionable deck findings remain repairable while the original unassessed score stays unknown",async t=>{
   const f=await fixture(t,{dependencies:{codeEvidence:async()=>({status:'available',executions:[{executionError:false,source:{path:'/frozen/correct.Rmd',sha256:sha('correct generator')}}]})}});
   f.output.computationalContent=true;f.output.executionEvidenceSufficient=false;
-  f.output.findings.push({dimension:'requiredCoverage',code:'INVENTED_HISTOGRAM',severity:'major',message:'The deck replaced the verified empirical histogram with invented bars.',evidence:[{kind:'slide',page:1,excerpt:'compare ranks'}]});
+  f.output.findings.push({dimension:'requiredCoverage',code:'INVENTED_HISTOGRAM',severity:'major',message:'The deck replaced the verified empirical histogram with invented bars.',requiredChange: "Replace the invented bars with the histogram from the verified run.", evidence:[{kind:'slide',page:1,excerpt:'compare ranks'}]});
   f.output.repairTargets=[{findingIndex:0,scope:'deck',rationale:'Verified execution is usable; restore the actual empirical histogram in the deck.'}];
   const result=await f.review({deckId:'deck',requestKey:'repair-known-deck-not-missing-execution',taskId:'exact-task'},f.context);
   assert.equal(result.quality,null);assert.equal(result.valid,false);assert.equal(result.repairScope,'deck');
@@ -480,7 +481,7 @@ test("computational consistency remains unassessed without actual execution, eve
   f.output.computationalContent = true;
   f.output.executionEvidenceSufficient = true;
   // Findings must not accidentally cause the scorer to re-assess the missing dimension.
-  f.output.findings.push({ dimension: "planCodeSlideConsistency", code: "CODE_MISSING", severity: "major", message: "Execution is missing", evidence: [{ kind: "plan", requirementId: "examples-1" }] });
+  f.output.findings.push({ dimension: "planCodeSlideConsistency", code: "CODE_MISSING", severity: "major", message: "Execution is missing", requiredChange: "Execute the approved example and attach its exact result.", evidence: [{ kind: "plan", requirementId: "examples-1" }] });
   const result = await f.review({ deckId: "deck", requestKey: "no-code" }, f.context);
   assert.equal(result.quality, null); assert.equal(result.valid, false);
   const report = JSON.parse(await readFile(result.reportPath, "utf8"));
@@ -497,7 +498,7 @@ test("a deck that did not take the Rmd route is not blocked by absent Rmd output
   f.output.computationalContent = true;
   f.output.executionEvidenceSufficient = false;
   f.output.executionAssessment = "No Rmd output was supplied.";
-  f.output.findings.push({ dimension: "planCodeSlideConsistency", code: "CODE_MISSING", severity: "major", message: "Execution is missing", evidence: [{ kind: "plan", requirementId: "examples-1" }] });
+  f.output.findings.push({ dimension: "planCodeSlideConsistency", code: "CODE_MISSING", severity: "major", message: "Execution is missing", requiredChange: "Supply the execution result for the requested example.", evidence: [{ kind: "plan", requirementId: "examples-1" }] });
   const result = await f.review({ deckId: "deck", requestKey: "no-rmd-route", taskId: "exact-task" }, f.context);
   assert.equal(result.valid, true);
   assert.equal(result.quality, 1);
@@ -515,7 +516,7 @@ test("a no-Rmd deck still records a visible slide contradiction", async t => {
   const f = await fixture(t, { dependencies: { codeEvidence: async () => ({ status: "not-applicable", reason: "This task did not take an Rmd execution route; absence of Rmd output is expected and is not missing computational evidence." }) } });
   f.output.computationalContent = true;
   f.output.executionEvidenceSufficient = true;
-  f.output.findings.push({ dimension: "planCodeSlideConsistency", code: "SLIDE_COUNT_MISSTATED", severity: "major", message: "The slide states the wrong retained count.", evidence: [{ kind: "slide", page: 1, excerpt: "compare ranks" }] });
+  f.output.findings.push({ dimension: "planCodeSlideConsistency", code: "SLIDE_COUNT_MISSTATED", severity: "major", message: "The slide states the wrong retained count.", requiredChange: "Replace the displayed count with the count in the verified output.", evidence: [{ kind: "slide", page: 1, excerpt: "compare ranks" }] });
   f.output.repairTargets = [{ findingIndex: 0, scope: "deck", rationale: "Correct the visible count on the slide." }];
   const result = await f.review({ deckId: "deck", requestKey: "visible-mismatch", taskId: "exact-task" }, f.context);
   assert.equal(result.valid, false);

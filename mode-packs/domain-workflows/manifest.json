@@ -4,8 +4,8 @@
     {
       "id": "course-production",
       "path": "course-production.workflow.json",
-      "revisionHash": "a31b32a7faf391cc020773b41728d3f47e6cd5d3d1b265ee096c4a0c2761f236",
-      "sha256": "edf9ebaf8072f79e7b4020f278e177180292ce57d62cd550f00399fa7fd75b3c"
+      "revisionHash": "19b96321fcff73a336fbe9ebca7a6ec30d05dc774249f5b7b17ba85629279c6a",
+      "sha256": "212355ca5aceb266ff55fe66f45434c7ea65f997e7a43e0a248418b75557ebbf"
     },
     {
       "id": "study-explanation",

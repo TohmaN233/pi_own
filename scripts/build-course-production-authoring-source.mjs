@@ -3,7 +3,7 @@ import {mkdir,readFile,readdir,writeFile,rm} from 'node:fs/promises';
 import {dirname,join,relative,resolve,sep} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createJiti} from 'jiti';
-import {COURSE_QUALITY_GUIDANCE} from './course-quality-workflow.mjs';
+import {COURSE_QUALITY_GUIDANCE,speechConstraint} from './course-quality-workflow.mjs';
 
 const root=resolve(dirname(fileURLToPath(import.meta.url)),'..');
 const destination=join(root,'docs/course-workflows/authoring/course-production');
@@ -18,7 +18,6 @@ const products=[
  ['checkpoint','覆盖检查点','course-coverage-checkpoint'],['bundle','单课草案至 PDF/Rmd','course-lesson-artifacts'],
 ];
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
-const speechConstraint='Speech constraint: 禁止 meta 用语发言，禁止防御性发言. Write the product itself. Do not narrate this node, the prompt, the schema, your role, or the production process. Do not preview, apologize, self-refer as a model or assistant, or add hedges such as 仅供参考, 请老师自行判断, 可能不准确, or 我无法保证. A real source gap or unresolved conflict is one concrete limitation in the required field, not a disclaimer. Supported claims stay direct.';
 const manifest=JSON.parse(await readFile(join(root,'docs/course-workflows/authoring/manifest.json'),'utf8'));
 if(manifest.products.length!==12)throw new Error('Expected retained full-method source inventory');
 await mkdir(destination,{recursive:true});

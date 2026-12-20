@@ -976,7 +976,7 @@ test("new-session route applies model scope during construction instead of follo
   assert.doesNotMatch(source, /session\.send\(\{ type: "set_thinking_level"/);
   assert.match(source, /model: state\.model/);
   assert.match(source, /thinkingLevel: state\.thinkingLevel/);
-  assert.match(source, /const courseVersionId = modePackId \? null : harnessCourseVersionId \?\? selectedCourseVersion\(req\)/);
+  assert.match(source, /const courseVersionId = modePackId \? null : harnessCourseVersionId \?\? \(startup\.capabilities\.learningHarness \? selectedCourseVersion\(req\) : null\)/);
   assert.match(source, /harnessCourseVersionId: courseVersionId/);
 });
 

@@ -281,7 +281,7 @@ test("Course Builder and Study & Research transfer complete frontend and runtime
   const cwd = join(root, "project"); mkdirSync(cwd, { recursive: true });
   for (const [modeId, moduleId, expectedRoutes, extensionCount] of [
     ["course-builder", "course-builder", ["", "assignment-assets", "deck", "deck/sync", "export", "import", "link", "session", "study-assets", "teacher-notes", "teacher-notes/sync", "workflows"], 1],
-    ["study-research.study", "study-research", ["", "assignment", "environment", "execution", "execution/artifact", "export", "manuscript", "reading", "references", "research", "results", "review", "session", "source", "teaching", "visual-interaction", "visual-validation", "visualization", "workflow"], 6],
+    ["study-research.study", "study-research", ["", "assignment", "environment", "execution", "execution/artifact", "export", "learning", "manuscript", "reading", "references", "research", "results", "review", "session", "source", "teaching", "visual-interaction", "visual-validation", "visualization", "workflow"], 6],
   ]) {
     process.env.PI_CODING_AGENT_DIR = join(root, moduleId, "source-agent");
     process.env.PI_LEARNING_HARNESS_DIR = join(root, moduleId, "source-harness");

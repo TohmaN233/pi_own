@@ -9,6 +9,8 @@ import { join } from "node:path";
 import test from "node:test";
 import { createJiti } from "jiti";
 
+const rscript = process.env.PI_RSCRIPT_PATH ?? (process.platform === "win32" ? "C:/Program Files/R/R-4.5.1/bin/Rscript.exe" : "/usr/bin/Rscript");
+
 const jiti = createJiti(import.meta.url, { interopDefault: true });
 const { createCourseRmdFigureCapture, importCourseRmdFigures } = await jiti.import("./course-workflow-rmd-assets.ts");
 const { CourseBuilderHost } = await jiti.import("../../../packages/course-builder-host/src/index.ts");
@@ -56,7 +58,6 @@ test("batch imports exact declared figure bytes once with durable source and exe
 });
 
 test("captures real knitr PDF and PNG paths while preserving a source plot hook and fig.process",async(t)=>{
-  const rscript=process.env.PI_RSCRIPT_PATH??"C:/Program Files/R/R-4.5.1/bin/Rscript.exe";
   await access(rscript);
   const {host,spec}=await fixture(t);
   const source=['```{r setup, include=FALSE}', 'knitr::opts_chunk$set(fig.path="custom/", fig.process=function(path) { file.copy(path,paste0(path,".copy")); path })', 'old_plot <- knitr::knit_hooks$get("plot")', 'knitr::knit_hooks$set(plot=function(x, options) paste0(old_plot(x,options), "<!--custom plot-->"))', '```', '```{r realpdf, dev="pdf"}', 'plot(1:3, c(2,1,4))', '```', '```{r realpng, dev="png"}', 'plot(1:3, c(4,1,2))', '```', '```{r multidevice, dev=c("pdf","png"), fig.show="hide"}', 'plot(1:3)', '```'].join("\n");
@@ -175,8 +176,7 @@ test("rejects Assignment scope at entry and after authorization",async(t)=>{
 });
 
 test("real Rmd figure crosses the private ledger into saved deck assets and XeLaTeX compilation",async(t)=>{
-  const rscript=process.env.PI_RSCRIPT_PATH??"C:/Program Files/R/R-4.5.1/bin/Rscript.exe";
-  const compiler=process.env.PI_TEST_XELATEX_PATH??"C:/texlive/2020/bin/win32/xelatex.exe";
+  const compiler = process.env.PI_TEST_XELATEX_PATH ?? (process.platform === "win32" ? "C:/texlive/2020/bin/win32/xelatex.exe" : "/usr/bin/xelatex");
   await access(rscript); await access(compiler);
   const {host,spec}=await fixture(t);
   host.reviewLessonPlan(spec.sessionId,spec.lessonPlanId,1,"approve","Fixture approval");
@@ -223,7 +223,7 @@ test("a successful zero-figure compile replaces the previous task figure ledger"
   host.reviewLessonPlan(spec.sessionId,spec.lessonPlanId,1,"approve","Fixture approval");
   const directory=join(spec.taskDirectory,"zero-task");
   await mkdir(join(directory,"sources"),{recursive:true});
-  const options={cwd:spec.taskDirectory,taskDirectory:directory,taskId:"zero-figure-bridge",sessionId:spec.sessionId,target:{lessonId:spec.lessonPlanId},materialIds:[],inMemoryFixture:true,getHost:()=>host,trustedExecution:true,rscript:process.env.PI_RSCRIPT_PATH??"C:/Program Files/R/R-4.5.1/bin/Rscript.exe"};
+  const options={cwd:spec.taskDirectory,taskDirectory:directory,taskId:"zero-figure-bridge",sessionId:spec.sessionId,target:{lessonId:spec.lessonPlanId},materialIds:[],inMemoryFixture:true,getHost:()=>host,trustedExecution:true,rscript};
   const domain=createCourseWorkflowDomain(options);
   let attempt=0;
   const invoke=(id,input)=>domain.registry[id].execute({input:{taskId:options.taskId,bindingSha256:domain.contextBinding().sha256,...input},context:{run_id:"zero-figures",node_id:id,attempt_id:String(++attempt),workspace:directory}});

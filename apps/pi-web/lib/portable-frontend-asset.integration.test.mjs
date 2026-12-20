@@ -17,10 +17,11 @@ test("portable frontend serves only the individually verified asset", async (t) 
   const record = { path, bytes: content.length, contentHash: `sha256:${createHash("sha256").update(content).digest("hex")}` };
   const snapshot = { resourceSnapshotId: "snap", packageContentHash: "sha256:package" };
   const archive = { packageContentHash: snapshot.packageContentHash, frontend: { assets: [record] }, files: [record] };
+  const { findPortableModeIntegrityFile } = await createJiti(import.meta.url, { tsconfigPaths: true }).import("./portable-mode-pack-registry.ts");
   const jiti = createJiti(import.meta.url, { tsconfigPaths: true, virtualModules: {
     "@/lib/startup-mode-admission": { assertStartupModeSelection() {} },
     "@/lib/rpc-manager": { getLiveModePackSnapshot: () => snapshot },
-    "@/lib/portable-mode-pack-registry": { activePortableModePackageManifestForSnapshot: () => archive, portableModePackageDirectory: () => root },
+    "@/lib/portable-mode-pack-registry": { findPortableModeIntegrityFile, activePortableModePackageManifestForSnapshot: () => archive, portableModePackageDirectory: () => root },
   } });
   const { GET } = await jiti.import("../app/api/mode-packs/frontend/[sessionId]/[snapshotId]/[nonce]/[...asset]/route.ts");
   const context = { params: Promise.resolve({ sessionId: "owner", snapshotId: "snap", nonce: "nonce", asset: ["frontend", "index.js"] }) };

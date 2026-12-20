@@ -286,5 +286,9 @@ test("strict SDK dispose failure retains ownership and rejects reopening", async
   assert.equal(globalThis.__piSessions.get("dispose-failure"), wrapper);
   await assert.rejects(rpc.startRpcSession("dispose-failure", "", undefined), /cleanup failed/);
   await assert.rejects(wrapper.send({ type: "prompt" }), /cleanup failed/);
-  assert.equal(await wrapper.waitUntilDisposed(1), false);
+  // The production deadline is unref'ed, so it cannot keep an otherwise idle test process alive.
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const disposed = wrapper.waitUntilDisposed(1);
+  t.mock.timers.tick(1);
+  assert.equal(await disposed, false);
 });
