@@ -4,7 +4,7 @@
 
 | 工作流 | 导出时的修订 | 用途 |
 | --- | ---: | --- |
-| [course-production](course-production.workflow.json) | 92 | 备课、教案与课件制作、质量审阅，以及中断后恢复课件任务 |
+| [course-production](course-production.workflow.json) | 94 | 备课、教案与课件制作、质量审阅，以及中断后恢复课件任务 |
 | [study-explanation](study-explanation.workflow.json) | 5 | 结合学习材料组织讲解与理解检查 |
 | [answer-me-with-html-evidence](answer-me-with-html-evidence.workflow.json) | 472 | 将复杂问题、代码、图表或公式整理为可在浏览器中打开的 HTML 讲解页 |
 

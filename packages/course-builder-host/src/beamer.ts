@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { contentHash, deterministicId, sha256Hex } from "../../harness-core/src/index.ts";
 import type {
 	BeamerAsset,
@@ -224,6 +225,22 @@ function assertSafeTeacherNotesSource(source: string): void {
 	assertBeamerPresentationSource(source);
 }
 
+// The leader's close event can precede the exit of descendants with their own stdio.
+async function terminateCompilerGroup(pid: number): Promise<void> {
+	const deadline = performance.now() + 2_000;
+	try {
+		process.kill(-pid, "SIGKILL");
+		while (performance.now() < deadline) {
+			process.kill(-pid, 0);
+			await delay(10);
+		}
+	} catch (error) {
+		if (isNodeErrorWithCode(error, "ESRCH")) return;
+		throw new BeamerWorkflowError("PROCESS_TERMINATION_UNCONFIRMED", `Compiler group ${pid}: ${String(error)}`);
+	}
+	throw new BeamerWorkflowError("PROCESS_TERMINATION_UNCONFIRMED", `Compiler group ${pid} still exists after SIGKILL`);
+}
+
 export function runBoundedProcess(options: {
 	command: string;
 	args: readonly string[];
@@ -273,9 +290,7 @@ export function runBoundedProcess(options: {
 										),
 							);
 						})
-					: Promise.resolve().then(() => {
-							process.kill(-pid, "SIGKILL");
-						});
+					: terminateCompilerGroup(pid);
 			// The close handler awaits this evidence; avoid an unhandled rejection meanwhile.
 			termination.catch(() => undefined);
 		};

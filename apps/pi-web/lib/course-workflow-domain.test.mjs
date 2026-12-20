@@ -488,7 +488,7 @@ test("CAS, source mismatch, authority revocation and teacher-owned fields fail w
   } finally { await f.close(); }
 });
 
-test("cancellation waits for process-tree close before the operation is quiescent", { timeout: 15000 }, async () => {
+test("cancellation waits for process-tree close before the operation is quiescent", { timeout: 15000 }, async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "pi-course-process-"));
   try {
     const marker = join(dir, "pid.txt"), childMarker = join(dir, "child-pid.txt"), runner = join(dir, "wait.cjs");
@@ -497,8 +497,22 @@ test("cancellation waits for process-tree close before the operation is quiescen
     const controller = new AbortController();
     const operation = runBoundedProcess({ command: process.execPath, args: [runner], cwd: dir, timeoutMs: 10000, maxOutputBytes: 65536, signal: controller.signal });
     for (let i = 0; i < 100; i++) { try { await access(childMarker); break; } catch { await new Promise(done => setTimeout(done, 20)); } }
-    const pid = Number(await readFile(marker, "utf8")), childPid = Number(await readFile(childMarker, "utf8")); controller.abort(new Error("Fixture cancellation"));
-    await assert.rejects(operation, /Fixture cancellation/); assert.throws(() => process.kill(pid, 0)); assert.throws(() => process.kill(childPid, 0));
+    const pid = Number(await readFile(marker, "utf8")), childPid = Number(await readFile(childMarker, "utf8"));
+    // Model a descendant still being reaped after the group leader closes.
+    // Send the real signal and require the final group probe to reach the OS.
+    let groupProbes = 0;
+    if (process.platform !== "win32") {
+      const kill = process.kill.bind(process);
+      t.mock.method(process, "kill", (target, signal) => {
+        if (target === -pid && signal === 0 && ++groupProbes === 1) return true;
+        return kill(target, signal);
+      });
+    }
+    controller.abort(new Error("Fixture cancellation"));
+    await assert.rejects(operation, /Fixture cancellation/);
+    if (process.platform !== "win32") assert.ok(groupProbes >= 2, "cancellation must verify the entire process group");
+    assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+    assert.throws(() => process.kill(childPid, 0), { code: "ESRCH" });
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
