@@ -88,6 +88,7 @@ test("a failed grounded publication restores in-memory Hosts before the poisoned
   );
   harness.openStudentSession({ sessionStore: store, courseVersionId: course.courseVersionId, createdAt: "2026-08-30T21:00:00.000Z" });
   const packet = harness.searchCurrentCourse("rollback-session", "variable", "2026-08-30T21:00:00.000Z");
+  const { knowledgeHost, learningHost } = harness;
   const database = new DatabaseSync(databasePath);
   database.exec("CREATE TRIGGER fail_grounded_publication BEFORE UPDATE ON learning_harness_state BEGIN SELECT RAISE(ABORT, 'publication failure'); END;");
   database.close();
@@ -95,8 +96,10 @@ test("a failed grounded publication restores in-memory Hosts before the poisoned
     () => harness.publishCurrentGroundedAnswer("rollback-session", draft(packet, course.courseVersionId, "rollback-draft", packet.spans[0].spanId)),
     /publication failure/i,
   );
-  assert.equal(harness.knowledgeHost.exportState().publications.length, 0);
-  assert.equal(harness.learningHost.exportState().events.length, 0);
+  assert.equal(knowledgeHost.exportState().publications.length, 0);
+  assert.equal(learningHost.exportState().events.length, 0);
+  assert.throws(() => harness.knowledgeHost, { code: "PERSISTENCE_FAILURE" });
+  assert.throws(() => harness.learningHost, { code: "PERSISTENCE_FAILURE" });
   harness.close();
   const cleanup = new DatabaseSync(databasePath);
   cleanup.exec("DROP TRIGGER fail_grounded_publication");

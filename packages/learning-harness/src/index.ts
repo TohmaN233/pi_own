@@ -3108,9 +3108,10 @@ export class LearningHarness {
 			};
 		} catch (error) {
 			try {
-				this.assessmentHost.replacePublicState(publicState);
-				this.assessmentHost.replacePrivateState(privateState);
-				this.learningHost.replaceState(learningState);
+				// Persist has already disabled the public accessors. Restore the initialized hosts in place.
+				this.coreAssessmentHost.replacePublicState(publicState);
+				this.coreAssessmentHost.replacePrivateState(privateState);
+				this.coreLearningHost.replaceState(learningState);
 			} catch (rollbackError) {
 				this.persistenceFailure = new Error(
 					`Practice attempt rollback failed after ${error instanceof Error ? error.message : String(error)}: ${rollbackError instanceof Error ? rollbackError.message : String(rollbackError)}`,
@@ -3193,8 +3194,9 @@ export class LearningHarness {
 			return { draft: structuredClone(draft), receipt: structuredClone(receipt), event };
 		} catch (error) {
 			try {
-				this.knowledgeHost.replaceState(knowledgeState);
-				this.learningHost.replaceState(learningState);
+				// The public accessors must keep rejecting work after a failed commit.
+				this.coreKnowledgeHost.replaceState(knowledgeState);
+				this.coreLearningHost.replaceState(learningState);
 			} catch (rollbackError) {
 				this.persistenceFailure = new Error(
 					`Grounded publication rollback failed after ${error instanceof Error ? error.message : String(error)}: ${rollbackError instanceof Error ? rollbackError.message : String(rollbackError)}`,

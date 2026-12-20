@@ -1,5 +1,5 @@
 import process from "node:process";
-import { assertStudyWorkerPackageAvailable, createStudyWorkerSessionEligibility, studyWorkerAgentDirectory, studyWorkerStartupConfig } from "../apps/pi-web/lib/startup-worker-admission.ts";
+import { assertStudyWorkerPackageAvailable, createStudyWorkerSessionEligibility, studyWorkerAgentDirectory, studyWorkerStartupConfig } from "./study-worker-admission.mjs";
 import {
 	createNativeWindowsCellAdapters,
 	createNativeWindowsNodeAdapter,

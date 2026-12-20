@@ -1,5 +1,5 @@
 import { join, isAbsolute } from "node:path";
-import { assertStudyWorkerPackageAvailable, createStudyWorkerSessionEligibility, studyWorkerAgentDirectory, studyWorkerStartupConfig } from "../apps/pi-web/lib/startup-worker-admission.ts";
+import { assertStudyWorkerPackageAvailable, createStudyWorkerSessionEligibility, studyWorkerAgentDirectory, studyWorkerStartupConfig } from "./study-worker-admission.mjs";
 
 async function main() {
   const startup = studyWorkerStartupConfig();
@@ -13,7 +13,8 @@ async function main() {
 	if (pauseBeforeClaim !== undefined && !/^[1-9][0-9]{0,3}$/u.test(pauseBeforeClaim))
 		throw new Error("PI_STUDY_ENVIRONMENT_WORKER_TEST_PAUSE_BEFORE_CLAIM_MS must be 1 through 9999 milliseconds");
   const { LearningHarness } = await import("../packages/learning-harness/src/index.ts");
-  const { runStudyEnvironmentWorker } = await import("../apps/pi-web/lib/study-environment-worker-service.ts");
+  const environmentWorker = await import("../apps/pi-web/lib/study-environment-worker-service.ts");
+  const { runStudyEnvironmentWorker } = environmentWorker.default ?? environmentWorker;
   const harness = new LearningHarness({ databasePath: join(directory, "learning-harness.sqlite") });
   try {
 		if (pauseBeforeClaim !== undefined) await new Promise((ready) => setTimeout(ready, Number(pauseBeforeClaim)));

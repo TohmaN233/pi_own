@@ -1,5 +1,5 @@
 import { isAbsolute } from "node:path";
-import { assertStudyWorkerPackageAvailable, createStudyWorkerSessionEligibility, studyWorkerStartupConfig } from "../apps/pi-web/lib/startup-worker-admission.ts";
+import { assertStudyWorkerPackageAvailable, createStudyWorkerSessionEligibility, studyWorkerStartupConfig } from "./study-worker-admission.mjs";
 
 const startup = studyWorkerStartupConfig();
 
@@ -14,7 +14,8 @@ if (values.size !== 3 || !isAbsolute(values.get("--database")) || !isAbsolute(va
   throw new Error("Study worker requires --database <absolute path> --project <id> --agent-dir <absolute path>");
 assertStudyWorkerPackageAvailable(values.get("--agent-dir"), startup);
 const { LearningHarness } = await import("../packages/learning-harness/src/index.ts");
-const { runStudyAgentWorker } = await import("../apps/pi-web/lib/study-agent-worker.ts");
+const agentWorker = await import("../apps/pi-web/lib/study-agent-worker.ts");
+const { runStudyAgentWorker } = agentWorker.default ?? agentWorker;
 const harness = new LearningHarness({ databasePath: values.get("--database") });
 try {
   console.info("[study-agent] worker started", { projectId: values.get("--project"), processId: process.pid });
