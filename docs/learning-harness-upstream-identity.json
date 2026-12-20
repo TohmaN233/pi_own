@@ -20,14 +20,14 @@
     "upstreamTree": "51833874449fe8ec0b1381496592cc54d0a77e8f",
     "downstreamChangedFingerprints": {
       "README.md": "aff85509df58ea40d2738750486b14f5ed9c02c3",
-      "package.json": "ce64b30dca9fc970df8e17e77b60582c0ca30ef2",
-      "packages/coding-agent/package.json": "802aef79369683e5ab798c48b1a5887cc62d96da"
+      "package.json": "a033981a621133541cf6dd68ae27ccbb72feff04",
+      "packages/coding-agent/package.json": "5895e64cdb1c910298447dc74db23e5504ab2a90"
     },
     "downstreamRemovedPaths": [],
     "downstreamChangeNotes": {
       "README.md": "Documents startup-mode selection, Pi Own integrations and current upstream/plugin versions while preserving upstream credits.",
-      "package.json": "Runs root script tests with bounded concurrency and checks the pinned course-quality scorer identity.",
-      "packages/coding-agent/package.json": "Updates the downstream undici dependency to 8.11.2; coding-agent remains 0.84.4."
+      "package.json": "Runs root script tests with bounded concurrency, verifies the course-quality scorer identity and pins production audit fixes for protobufjs and the sandbox example.",
+      "packages/coding-agent/package.json": "Pins cross-spawn, minimatch, semver, undici and protobufjs for the audited dependency graph. The coding agent remains at 0.84.4."
     }
   },
   "piWeb": {
@@ -438,8 +438,8 @@
       "lib/web-push.ts": "83f7fb67c586cb07d3ead89dbf6522da475b0b02",
       "lib/worktree.test.mjs": "e9764060898062f128c54d8b06987a190b142ae9",
       "next.config.ts": "29df30fe5963eaa8ed49cf3f7d0dd9d44ab4f76f",
-      "package-lock.json": "7c78d0d5ac4277f58e1953d1ad3921d1e3dc4c42",
-      "package.json": "290b6fd25b33e5dd3541f48ec16ef2d9be6242fc",
+      "package-lock.json": "ade37e53c1ab5029be54072ffc66bc5f48d89f8d",
+      "package.json": "083d611bc700966055b6b9ad82c37961dc51a132",
       "proxy.ts": "289291f8c317d8aeea2b2ca33b5595b0ef33b6b7",
       "public/sw.js": "7f69d991b3b00e5a5db4c304927578b59298ca05",
       "public/sw.test.mjs": "797ee73877067a2864912f60de18e84282c72aed",
