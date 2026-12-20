@@ -94,20 +94,27 @@ export function assertPortableRuntimeExternalImports(moduleId, externals, hasPdf
 
 /** Exact local PDF.js package/data/native closure; no install or arbitrary peers. */
 export function stageCoursePdfRuntimeDependencies(stage, { platform = process.platform, arch = process.arch } = {}) {
-  if (platform !== "win32" || arch !== "x64") throw new Error("Course PDF runtime packaging is currently qualified only for win32/x64");
+  const linuxGnu = platform === "linux" && process.report.getReport().header.glibcVersionRuntime;
+  if (platform !== process.platform || arch !== process.arch || arch !== "x64" || (platform !== "win32" && !linuxGnu)) {
+    throw new Error("Course PDF runtime requires a native win32/x64 or linux/x64 glibc host");
+  }
+  const nativeCanvas = linuxGnu
+    ? { name: "@napi-rs/canvas-linux-x64-gnu", entries: ["package.json", "skia.linux-x64-gnu.node"] }
+    : { name: "@napi-rs/canvas-win32-x64-msvc", entries: ["package.json", "skia.win32-x64-msvc.node", "icudtl.dat"] };
   const require = createRequire(join(web, "package.json"));
   const lock = JSON.parse(readFileSync(join(web, "package-lock.json"), "utf8"));
   const packages = [
     { name: "pdfjs-dist", entries: ["package.json", "LICENSE", "legacy/build/pdf.mjs", "legacy/build/pdf.worker.mjs", "standard_fonts", "cmaps", "wasm", "iccs"] },
     { name: "@napi-rs/canvas", entries: ["package.json", "LICENSE", "index.js", "geometry.js", "js-binding.js", "load-image.js", "node-canvas.js"] },
-    { name: "@napi-rs/canvas-win32-x64-msvc", entries: ["package.json", "skia.win32-x64-msvc.node", "icudtl.dat"] },
+    nativeCanvas,
   ];
   const files = [], bundledDependencies = [];
   for (const spec of packages) {
     const packagePath = require.resolve(`${spec.name}/package.json`), sourceRoot = dirname(packagePath);
     const metadata = JSON.parse(readFileSync(packagePath, "utf8")), expected = lock.packages?.[`node_modules/${spec.name}`];
     if (metadata.name !== spec.name || !expected || metadata.version !== expected.version) throw new Error(`Portable PDF runtime dependency differs from its lock: ${spec.name}`);
-    if (spec.name.endsWith("-win32-x64-msvc") && (!metadata.os?.includes(platform) || !metadata.cpu?.includes(arch))) throw new Error("Canvas native package does not match the qualified target");
+    if (spec === nativeCanvas && (!metadata.os?.includes(platform) || !metadata.cpu?.includes(arch)
+      || (linuxGnu && !metadata.libc?.includes("glibc")))) throw new Error("Canvas native package does not match the qualified target");
     const copy = (local) => {
       const input = join(sourceRoot, local), details = lstatSync(input);
       if (details.isSymbolicLink()) throw new Error(`Linked PDF runtime dependency is not package-owned: ${input}`);

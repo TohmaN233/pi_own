@@ -26,12 +26,23 @@ test("only the declared package-owned PDF.js import crosses the unchanged Host b
   assert.throws(()=>assertPortableRuntimeExternalImports("course-builder",["pdfjs-dist/legacy/build/pdf.mjs"],false),/undeclared external/);
 });
 
-test("hash-pinned Windows PDF runtime closure renders from declared files outside repository fallback paths",{skip:process.platform!=="win32"||process.arch!=="x64"},async t=>{
+const supportedPdfHost = process.arch === "x64" && (process.platform === "win32"
+  || (process.platform === "linux" && !!process.report.getReport().header.glibcVersionRuntime));
+test("hash-pinned PDF runtime closure renders from declared files outside repository fallback paths",{skip:!supportedPdfHost},async t=>{
   const staging=await mkdtemp(join(tmpdir(),"portable-pdf-stage-")),isolated=await mkdtemp(join(tmpdir(),"portable-pdf-unpacked-"));
   t.after(async()=>{await rm(staging,{recursive:true,force:true});await rm(isolated,{recursive:true,force:true});});
   const closure=stageCoursePdfRuntimeDependencies(staging);
-  assert.deepEqual(closure.bundledDependencies.map(p=>[p.name,p.version]),[["pdfjs-dist","6.3.289"],["@napi-rs/canvas","1.0.10"],["@napi-rs/canvas-win32-x64-msvc","1.0.10"]]);
-  for(const path of ["node_modules/pdfjs-dist/legacy/build/pdf.worker.mjs","node_modules/pdfjs-dist/standard_fonts/FoxitSymbol.pfb","node_modules/pdfjs-dist/cmaps/Adobe-Japan1-UCS2.bcmap","node_modules/pdfjs-dist/wasm/openjpeg.wasm","node_modules/pdfjs-dist/iccs/CGATS001Compat-v2-micro.icc","node_modules/@napi-rs/canvas/js-binding.js","node_modules/@napi-rs/canvas-win32-x64-msvc/skia.win32-x64-msvc.node","node_modules/@napi-rs/canvas-win32-x64-msvc/icudtl.dat"]){assert.ok(closure.files.some(f=>f.path===path),path);}
+  const native = process.platform === "linux" ? "linux-x64-gnu" : "win32-x64-msvc";
+  const canvas = `@napi-rs/canvas-${native}`;
+  assert.deepEqual(closure.bundledDependencies.map(p=>[p.name,p.version]),[["pdfjs-dist","6.3.289"],["@napi-rs/canvas","1.0.10"],[canvas,"1.0.10"]]);
+  const required = [
+    "node_modules/pdfjs-dist/legacy/build/pdf.worker.mjs", "node_modules/pdfjs-dist/standard_fonts/FoxitSymbol.pfb",
+    "node_modules/pdfjs-dist/cmaps/Adobe-Japan1-UCS2.bcmap", "node_modules/pdfjs-dist/wasm/openjpeg.wasm",
+    "node_modules/pdfjs-dist/iccs/CGATS001Compat-v2-micro.icc", "node_modules/@napi-rs/canvas/js-binding.js",
+    `node_modules/${canvas}/skia.${native}.node`,
+  ];
+  if (process.platform === "win32") required.push(`node_modules/${canvas}/icudtl.dat`);
+  for (const path of required) assert.ok(closure.files.some(f=>f.path===path),path);
   const entry=join(staging,"renderer-smoke.mjs");
   await build({absWorkingDir:web,entryPoints:[join(web,"lib/course-quality-pdf-render.ts")],outfile:entry,bundle:true,platform:"node",format:"esm",target:"node22",external:["pdfjs-dist/legacy/build/pdf.mjs"],logLevel:"silent"});
   const entryBytes=await readFile(entry),files=[...closure.files,{path:"renderer-smoke.mjs",bytes:entryBytes.length,contentHash:hash(entryBytes)}];
@@ -53,7 +64,10 @@ test("hash-pinned Windows PDF runtime closure renders from declared files outsid
 });
 
 test("native closure packaging does not claim unsupported platform qualification",()=>{
-  assert.throws(()=>stageCoursePdfRuntimeDependencies("unused",{platform:"linux",arch:"x64"}),/win32.*x64/);
+  for (const target of [{platform:"linux",arch:"arm64"},{platform:"darwin",arch:"x64"},
+    {platform:process.platform==="linux"?"win32":"linux",arch:"x64"}]) {
+    assert.throws(()=>stageCoursePdfRuntimeDependencies("unused",target),/win32.*x64.*linux.*glibc/);
+  }
 });
 
 test("isolated CLI rejects destinations outside its dedicated artifact boundary before building",async()=>{

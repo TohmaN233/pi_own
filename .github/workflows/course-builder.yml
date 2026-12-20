@@ -27,6 +27,8 @@ jobs:
         run: npm ci --prefix apps/pi-web --ignore-scripts
       - name: Prepare portable runtime assets before product tests
         run: npm run prepare:runtime --prefix apps/pi-web
+      - name: Render a PDF from the isolated portable package
+        run: node --test scripts/portable-module-runtime.test.mjs
       - name: Actual product regression including real XeLaTeX
         env:
           PI_TEST_XELATEX: "1"
