@@ -3,6 +3,8 @@
 import { useEffect, useRef, useState, type ComponentProps } from "react";
 import { createPortal } from "react-dom";
 import { useI18n } from "@/hooks/useI18n";
+import { getFileDirectory } from "@/lib/file-paths";
+import { copyText } from "@/lib/clipboard";
 
 /** Shared local-file actions for Markdown and written-file lists. */
 export function LocalFileLink({ filePath, onOpenFile, children, ...props }: ComponentProps<"a"> & {
@@ -45,18 +47,13 @@ export function LocalFileLink({ filePath, onOpenFile, children, ...props }: Comp
     setError(null);
     setPosition({ x: Math.max(8, Math.min(x, window.innerWidth - 248)), y: Math.max(8, Math.min(y, window.innerHeight - 150)) });
   };
-  const reveal = async () => {
+  const copyDirectory = async () => {
     setBusy(true);
     setError(null);
     try {
-      const query = new URLSearchParams(window.location.search);
-      const response = await fetch("/api/files/reveal", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ filePath, sessionId: query.get("session") ?? query.get("sessionId") }),
-      });
-      const result = await response.json();
-      if (!response.ok) throw new Error(result.error ?? `HTTP ${response.status}`);
+      const directory = getFileDirectory(filePath);
+      if (!directory) throw new Error("文件链接缺少所在文件夹路径。");
+      await copyText(directory);
       setPosition(null);
       linkRef.current?.focus();
     } catch (cause) {
@@ -84,15 +81,15 @@ export function LocalFileLink({ filePath, onOpenFile, children, ...props }: Comp
       openMenu(rect.left, rect.bottom);
     }}>{children}</a>
     {position && createPortal(<div ref={menuRef} role="menu" aria-label={filePath} className="local-file-context-menu" style={{ left: position.x, top: position.y }}>
-      <FileMenuContent busy={busy} error={error} onReveal={reveal} />
+      <FileMenuContent busy={busy} error={error} onCopyDirectory={copyDirectory} />
     </div>, document.body)}
   </>;
 }
 
-function FileMenuContent({ busy, error, onReveal }: { busy: boolean; error: string | null; onReveal: () => Promise<void> }) {
+function FileMenuContent({ busy, error, onCopyDirectory }: { busy: boolean; error: string | null; onCopyDirectory: () => Promise<void> }) {
   const { t } = useI18n();
   return <>
-    <button type="button" role="menuitem" disabled={busy} onClick={() => void onReveal()}>{busy ? t("file.revealing") : t("file.reveal")}</button>
+    <button type="button" role="menuitem" disabled={busy} onClick={() => void onCopyDirectory()}>{busy ? t("file.copyingDirectory") : t("file.copyDirectory")}</button>
     {error && <p role="alert">{error}</p>}
   </>;
 }

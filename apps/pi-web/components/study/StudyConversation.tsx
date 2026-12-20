@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type Ref } from "react";
 import { ChatWindow } from "@/components/ChatWindow";
 import { ProjectConversations } from "@/components/projects/ProjectConversations";
 import { SkillsConfig } from "@/components/SkillsConfig";
@@ -11,6 +11,8 @@ import styles from "@/app/study/Study.module.css";
 interface Props {
 	 sessionId: string;
 	 onAgentEnd?: () => void;
+	 onToolEnd?: (name: string) => void;
+	 foregroundPromptRef?: Ref<(message: string) => Promise<void>>;
 }
 
 function responseError(value: unknown, fallback: string): string {
@@ -32,7 +34,7 @@ async function readJson(response: Response): Promise<unknown> {
 }
 
 /** The right pane always resumes the supplied Pi session; it never creates a Study-only session. */
-export function StudyConversation({ sessionId, onAgentEnd }: Props) {
+export function StudyConversation({ sessionId, onAgentEnd, onToolEnd, foregroundPromptRef }: Props) {
 	const [session, setSession] = useState<SessionInfo | null>(null);
 	const [loading, setLoading] = useState(Boolean(sessionId));
 	const [error, setError] = useState<string | null>(null);
@@ -132,6 +134,8 @@ export function StudyConversation({ sessionId, onAgentEnd }: Props) {
 							newSessionCwd={null}
 							newSessionDraftKey={null}
 							onAgentEnd={onAgentEnd}
+							onToolEnd={onToolEnd}
+							foregroundPromptRef={foregroundPromptRef}
 							soundEnabled={false}
 						/>
 					</div>

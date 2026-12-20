@@ -1,0 +1,7 @@
+{
+  "moduleId": "ohmygame",
+  "routes": ["gateway", "gateway/*", "frontend-session", "legacy-scheduled-messages"],
+  "extensionEntries": { "ohmygame.project-capabilities": "capability-marker.mjs" },
+  "hostCapabilities": ["ohmygame-runtime-host"],
+  "platformImports": ["node:async_hooks", "node:child_process", "node:crypto", "node:fs", "node:fs/promises", "node:http", "node:module", "node:os", "node:path", "node:perf_hooks", "node:stream", "node:stream/promises", "node:timers/promises", "node:url", "node:worker_threads"]
+}

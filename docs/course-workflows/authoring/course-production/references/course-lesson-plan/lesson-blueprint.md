@@ -35,6 +35,7 @@ Before saving, check:
 - every activity advances an objective;
 - prerequisite assumptions are visible;
 - examples, exercises and visuals use consistent notation and sources;
+- every numerical result is labeled algebra, source-note, or later knit; a simulation result is a design, not a written number;
 - the timing fits the available session;
 - the final task tests transfer, relationship or boundary rather than copying;
 - teacher planning labels have been removed from learner-facing prose.

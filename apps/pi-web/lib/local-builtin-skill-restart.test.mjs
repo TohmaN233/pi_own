@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { cpSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
@@ -9,7 +10,7 @@ test("editing an explicitly selected shared Skill refreshes a dormant Course Bui
   const root = mkdtempSync(join(tmpdir(), "pi-own-local-skill-restart-"));
   const skillRoot = join(root, "skills");
   const cwd = join(root, "project");
-  cpSync(resolve("../../skills"), skillRoot, { recursive: true });
+  cpSync(new URL("../../../skills/", import.meta.url), skillRoot, { recursive: true });
   mkdirSync(cwd);
   const overrides = {
     PI_SKILLS_DIR: skillRoot,
@@ -29,7 +30,8 @@ test("editing an explicitly selected shared Skill refreshes a dormant Course Bui
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
     }
-    rmSync(root, { recursive: true, force: true });
+    // Shutdown releases child process cwd handles; Windows may settle them briefly afterward.
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
   const jiti = createJiti(import.meta.url, { tsconfigPaths: true });
   const { ModePackStore } = await jiti.import("./mode-pack-store.ts");
@@ -37,9 +39,9 @@ test("editing an explicitly selected shared Skill refreshes a dormant Course Bui
   const { resolveSessionPath } = await jiti.import("./session-reader.ts");
   const before = await new ModePackStore().resolve("course-builder", cwd);
   const { reviseModePackSettings } = await jiti.import("../../../packages/profile-resource-host/src/index.ts");
-  const selected = reviseModePackSettings(before.snapshot, { skills: [{ id: "education.lesson-blueprint", enabled: true }] }, before.inventory.catalog);
+  const selected = reviseModePackSettings(before.snapshot, { skills: [{ id: "shared.personal-skill-builder", enabled: true }] }, before.inventory.catalog);
   const sessionId = rpc.createPersistedGenericSession(cwd, "Editable built-in Skill", selected);
-  const skillFile = join(skillRoot, "lesson-blueprint", "SKILL.md");
+  const skillFile = join(skillRoot, "personal-skill-builder", "SKILL.md");
   writeFileSync(skillFile, `${readFileSync(skillFile, "utf8")}\nLocal teacher customization.\n`);
   const sessionPath = await resolveSessionPath(sessionId);
   assert.ok(sessionPath);
@@ -48,8 +50,8 @@ test("editing an explicitly selected shared Skill refreshes a dormant Course Bui
   const status = await rpc.getGenericModePackStatus(sessionId);
   assert.equal(status.runtime.verified, true);
   assert.notEqual(status.runtime.binding.snapshot.resourceSnapshotId, selected.resourceSnapshotId);
-  assert.equal(status.runtime.binding.snapshot.resources.find((item) => item.id === "education.lesson-blueprint")?.contentHash,
-    (await new ModePackStore().resolve("course-builder", cwd)).inventory.catalog.get("skill", "education.lesson-blueprint")?.contentHash);
+  assert.equal(status.runtime.binding.snapshot.resources.find((item) => item.id === "shared.personal-skill-builder")?.contentHash,
+    (await new ModePackStore().resolve("course-builder", cwd)).inventory.catalog.get("skill", "shared.personal-skill-builder")?.contentHash);
   await restarted.session.shutdown();
 
   const store = new ModePackStore();
@@ -59,7 +61,7 @@ test("editing an explicitly selected shared Skill refreshes a dormant Course Bui
     role: "general", runtimeMode: "general", provider: null, model: null,
     thinkingLevel: "medium", externalKnowledgePolicy: "allow", courseRequired: false,
     tools: ["read"], systemPrompt: "Use the selected local Skill.", instructions: [],
-    components: [{ type: "skill", id: "education.lesson-blueprint", required: true, enabled: true, delivery: "native-skill" }],
+    components: [{ type: "skill", id: "shared.personal-skill-builder", required: true, enabled: true, delivery: "native-skill" }],
   }, cwd, 0);
   const customBefore = await store.resolve("custom.local-teacher", cwd);
   const customSessionId = rpc.createPersistedGenericSession(cwd, "Custom local Skill", customBefore.snapshot);

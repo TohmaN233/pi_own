@@ -5,7 +5,7 @@ import {
 	parseModePackDefinition,
 	type ResourceKind,
 } from "../../harness-contracts/src/index.ts";
-import { contentHash, stableStringify } from "../../harness-core/src/index.ts";
+import { contentHash } from "../../harness-core/src/index.ts";
 
 export const PORTABLE_MODE_PACKAGE_VERSION = 1 as const;
 
@@ -85,6 +85,8 @@ export interface PortableModePackage {
 		assets: PortableModePackageAsset[];
 		phaseEntries?: Record<string, string>;
 		presentation?: "panel" | "workspace";
+		/** Explicit opt-in; omitted packages retain the opaque-frame transport. */
+		launch?: "isolated-origin";
 	} | null;
 	projectCapabilities: string[];
 	/** Optional only for reading packages created before target metadata existed.
@@ -358,6 +360,42 @@ function exactWithOptional(value: Record<string, unknown>, keys: string[], optio
 	for (const key of Object.keys(value))
 		if (!keys.includes(key) && !optional.includes(key)) throw new Error(`${path}.${key}: unknown field`);
 	for (const key of keys) if (!(key in value)) throw new Error(`${path}.${key}: missing required field`);
+}
+
+/** Compare the derived graph without cloning or serializing either large tree.
+ * Array order remains part of the canonical dependency closure. */
+function assertDependencyGraphMatches(value: unknown, expected: PortableModeDependencyGraph): void {
+	const path = "portableModePackage.dependencyGraph";
+	const graph = object(value, path);
+	exact(graph, ["format", "nodes", "edges"], path);
+	const mismatch = () => {
+		throw new Error(`${path}: does not match the verified package dependency closure`);
+	};
+	if (Object.keys(graph).length !== 3) mismatch();
+	if (graph.format !== expected.format || !Array.isArray(graph.nodes) || !Array.isArray(graph.edges)) mismatch();
+	const nodes = graph.nodes as unknown[];
+	const edges = graph.edges as unknown[];
+	if (nodes.length !== expected.nodes.length || edges.length !== expected.edges.length) mismatch();
+	for (let index = 0; index < nodes.length; index++) {
+		const node = object(nodes[index], `${path}.nodes[${index}]`);
+		exact(node, ["id", "kind", "version", "contentHash"], `${path}.nodes[${index}]`);
+		if (Object.keys(node).length !== 4) mismatch();
+		const target = expected.nodes[index]!;
+		if (
+			node.id !== target.id ||
+			node.kind !== target.kind ||
+			node.version !== target.version ||
+			node.contentHash !== target.contentHash
+		)
+			mismatch();
+	}
+	for (let index = 0; index < edges.length; index++) {
+		const edge = object(edges[index], `${path}.edges[${index}]`);
+		exact(edge, ["from", "to"], `${path}.edges[${index}]`);
+		if (Object.keys(edge).length !== 2) mismatch();
+		const target = expected.edges[index]!;
+		if (edge.from !== target.from || edge.to !== target.to) mismatch();
+	}
 }
 function text(value: unknown, path: string): string {
 	if (typeof value !== "string" || !value.trim()) throw new Error(`${path}: expected non-empty string`);
@@ -805,9 +843,16 @@ export function parsePortableModePackage(
 	let frontend: PortableModePackage["frontend"] = null;
 	if (root.frontend !== null) {
 		const value = object(root.frontend, "portableModePackage.frontend");
-		exactWithOptional(value, ["entry", "assets"], ["phaseEntries", "presentation"], "portableModePackage.frontend");
+		exactWithOptional(
+			value,
+			["entry", "assets"],
+			["phaseEntries", "presentation", "launch"],
+			"portableModePackage.frontend",
+		);
 		if (value.presentation !== undefined && value.presentation !== "panel" && value.presentation !== "workspace")
 			throw new Error("portableModePackage.frontend.presentation: unsupported presentation");
+		if (value.launch !== undefined && value.launch !== "isolated-origin")
+			throw new Error("portableModePackage.frontend.launch: unsupported launch strategy");
 		if (!Array.isArray(value.assets)) throw new Error("portableModePackage.frontend.assets: expected array");
 		const assets = value.assets.map((raw, index) => {
 			const asset = object(raw, `portableModePackage.frontend.assets[${index}]`);
@@ -853,6 +898,7 @@ export function parsePortableModePackage(
 			assets,
 			...(phaseEntries ? { phaseEntries } : {}),
 			...(value.presentation ? { presentation: value.presentation as "panel" | "workspace" } : {}),
+			...(value.launch ? { launch: value.launch as "isolated-origin" } : {}),
 		};
 	}
 	const bundledFiles = new Map(files.map((file) => [file.path, file]));
@@ -930,6 +976,11 @@ export function parsePortableModePackage(
 					`portableModePackage.offlineRuntime.dependencies: missing exact pin for runtime asset ${dependency.package}`,
 				);
 		}
+	if (
+		frontend?.launch === "isolated-origin" &&
+		(runtimeAssets ?? []).filter((asset) => asset.kind === "harness").length !== 1
+	)
+		throw new Error("portableModePackage.frontend.launch: isolated frontend requires exactly one harness runtime");
 	const dependencyGraph =
 		root.dependencyGraph === undefined
 			? undefined
@@ -948,11 +999,7 @@ export function parsePortableModePackage(
 						},
 						definitions,
 					);
-					if (stableStringify(root.dependencyGraph) !== stableStringify(expected)) {
-						throw new Error(
-							"portableModePackage.dependencyGraph: does not match the verified package dependency closure",
-						);
-					}
+					assertDependencyGraphMatches(root.dependencyGraph, expected);
 					return expected;
 				})();
 	const packageContentHash = assertPortableModePackageContentHash(
@@ -1020,7 +1067,11 @@ export function portableModePackageAssetHash(bytes: Uint8Array): string {
 /** Resolve a stored module's phase layout against a renamed installation.
  * The content-addressed archive may have been cached by another installation. */
 export function portableModuleProfileIds(
-	archive: PortableModePackage,
+	archive: {
+		readonly moduleId?: string;
+		readonly definition: { readonly modePackId: string };
+		readonly profiles?: ReadonlyArray<{ readonly modePackId: string }>;
+	},
 	selectedId: string,
 ): { moduleId: string; profileIds: string[] } | null {
 	if (!archive.moduleId) return null;

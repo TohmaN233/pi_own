@@ -1,3 +1,4 @@
+import { startupRouteRefusal } from "@/lib/startup-route-admission";
 import { isApiRequestAllowed } from "@/lib/request-security";
 import { readStudyRequest, studyApiError, studyInteger, studyText } from "@/lib/study-api-request";
 import { isStudyBrowserMutation } from "@/lib/study-user-action";
@@ -24,6 +25,8 @@ function requests(value: unknown) {
 }
 
 export async function GET(request: Request) {
+  const startupRefusal = startupRouteRefusal("/api/study-research"); if (startupRefusal) return startupRefusal;
+
 	if (!isApiRequestAllowed(request)) return Response.json({ error: "Untrusted request" }, { status: 403 });
 	try {
 		const query = new URL(request.url).searchParams;
@@ -37,6 +40,8 @@ export async function GET(request: Request) {
 
 /** Package mutation is only reachable from the same-origin browser guard; model tools cannot mint this action. */
 export async function POST(request: Request) {
+  const startupRefusal = startupRouteRefusal("/api/study-research"); if (startupRefusal) return startupRefusal;
+
 	if (!isStudyBrowserMutation(request)) return Response.json({ error: "An explicit same-origin browser action is required" }, { status: 403 });
 	try {
 		const body = await readStudyRequest(request);

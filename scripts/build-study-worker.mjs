@@ -15,9 +15,16 @@ export async function buildStudyWorker(outputRoot = join(repository, "apps", "pi
   const parent = await realpath(dirname(outputRoot));
   outputRoot = join(parent, "runtime");
   const existing = await lstat(outputRoot).catch((error) => { if (error.code !== "ENOENT") throw error; return null; });
+  const preparedModules = process.env.PI_PREPARE_MODE_MODULES?.split(",");
+  const builtinStudyResources = !preparedModules || preparedModules.includes("all") || preparedModules.includes("study-research");
   if (existing && (!existing.isDirectory() || existing.isSymbolicLink())) throw new Error("Study worker runtime must be a real directory");
   const staging = await mkdtemp(join(parent, ".study-runtime-build-"));
   try {
+  // Preserve independently prepared modules when refreshing this worker image.
+  // The staging tree is still published only after every selected build succeeds.
+  if (existing) await cp(outputRoot, staging, { recursive: true, dereference: false });
+  for (const child of ["study-execution-host", "study-environment", "study-agent"]) await rm(join(staging, "packages", child), { recursive: true, force: true });
+  if (builtinStudyResources) await rm(join(staging, "skills"), { recursive: true, force: true });
   const directory = join(staging, "packages", "study-execution-host", "src");
   await mkdir(directory, { recursive: true });
   const output = join(directory, "study-execution-coordinator.mjs");
@@ -50,10 +57,10 @@ export async function buildStudyWorker(outputRoot = join(repository, "apps", "pi
       throw new Error(`Study agent worker retained an undeclared installed dependency: ${dependency.path}`);
   }
   // Bundled import.meta.url stays three levels below runtime/skills, matching the existing Skill resolver.
-  await cp(join(repository, "skills"), join(staging, "skills"), { recursive: true, dereference: false });
+  if (builtinStudyResources) await cp(join(repository, "skills"), join(staging, "skills"), { recursive: true, dereference: false });
   // Code shares runtime/ with Study. Generate into this same staging tree so
   // the atomic Study replacement cannot erase its relocatable archive.
-  await buildPortableCodeModeArchive(staging);
+  if (!preparedModules || preparedModules.includes("all") || preparedModules.includes("coding")) await buildPortableCodeModeArchive(staging);
   await writeFile(join(staging, "study-worker-build.json"), JSON.stringify({ version: 1, entry: "packages/study-execution-host/src/study-execution-coordinator.mjs",
     node: ">=22.19.0", externalDependencies: "node builtins only", sourceFiles: Object.keys(result.metafile.inputs).sort(),
     agentEntry: "packages/study-agent/src/study-agent-worker.mjs", agentDependencies: [...packagedDependencies],

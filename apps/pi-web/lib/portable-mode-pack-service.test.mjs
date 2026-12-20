@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { chmodSync, createReadStream, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, createReadStream, existsSync, linkSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { createEventBus } from "@earendil-works/pi-coding-agent";
 import test from "node:test";
@@ -59,6 +59,7 @@ function archiveWithConflictingSelectedSkill(equalPrimaryBytes = false) {
     { type: "skill", id: "portable.other", required: true, enabled: true, delivery: "native-skill", version: packageContentHash, contentHash: second.contentHash },
   ];
   const { contentHash: _priorHash, ...priorDefinition } = original.definition;
+  void _priorHash;
   const definition = { ...priorDefinition, components, packageContentHash };
   return { ...original, resources, files, packageContentHash, definition: { ...definition, contentHash: contentHash(definition) } };
 }
@@ -125,6 +126,98 @@ test("binary portable format streams a complete common archive without base64 in
   assert.equal((await new ModePackStore().resolve(installed.modePackId, cwd)).snapshot.packageContentHash, parsed.packageContentHash);
 });
 
+test("imports share identical files across revisions and modules while verifying every incoming asset", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "pi-own-portable-reuse-"));
+  const original = Object.fromEntries(["PI_CODING_AGENT_DIR", "PI_LEARNING_HARNESS_DIR", "PI_MODE_PACK_STORE_PATH"].map((key) => [key, process.env[key]]));
+  t.after(() => {
+    for (const [key, value] of Object.entries(original)) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+    rmSync(root, { recursive: true, force: true });
+  });
+  process.env.PI_CODING_AGENT_DIR = join(root, "agent");
+  process.env.PI_LEARNING_HARNESS_DIR = join(root, "harness");
+  delete process.env.PI_MODE_PACK_STORE_PATH;
+  const cwd = join(root, "project");
+  mkdirSync(cwd);
+  const modePackId = "custom.portable-reuse";
+  const first = await importPortableModePackage(archive(modePackId, "first"), cwd);
+  const second = await importPortableModePackage(archive(modePackId, "second"), cwd, 1, modePackId);
+  const third = archive("custom.portable-peer", "peer");
+  const payload = join(root, "payload");
+  for (const file of third.files) {
+    const destination = join(payload, file.path);
+    mkdirSync(dirname(destination), { recursive: true });
+    writeFileSync(destination, Buffer.from(file.base64, "base64"));
+  }
+  const frontendPath = "frontend/index.html";
+  const stagedFrontend = join(payload, frontendPath);
+  const sameLengthWrongBytes = Buffer.alloc(readFileSync(stagedFrontend).length, 120);
+  const stored = { ...third, files: third.files.map(({ path, contentHash, bytes }) => ({ path, contentHash, bytes })) };
+  writeFileSync(stagedFrontend, sameLengthWrongBytes);
+  await assert.rejects(importPortableModePackageFiles(stored, payload, cwd), /file is tampered/u);
+  writeFileSync(stagedFrontend, Buffer.from(third.files[0].base64, "base64"));
+  const peer = await importPortableModePackageFiles(stored, payload, cwd);
+  const firstRoot = portableModePackageDirectory(first.packageContentHash);
+  const secondRoot = portableModePackageDirectory(second.packageContentHash);
+  const peerRoot = portableModePackageDirectory(peer.packageContentHash);
+  const inode = (rootPath, file) => statSync(join(rootPath, file), { bigint: true }).ino;
+  assert.equal(inode(firstRoot, frontendPath), inode(secondRoot, frontendPath), "unchanged bytes must not consume another file allocation after an update");
+  assert.equal(inode(secondRoot, frontendPath), inode(peerRoot, frontendPath), "unrelated packages must share identical file content");
+  assert.notEqual(inode(firstRoot, "resources/references/common.md"), inode(secondRoot, "resources/references/common.md"), "new bytes get their own file allocation");
+
+  const bundle = join(root, "peer.mode-pack.tar");
+  await writePortableModeBundle(stored, new Map(third.files.map(file => [file.path, { bytes: Buffer.from(file.base64, "base64") }])), bundle);
+  const uploadStage = join(root, "upload");
+  await readPortableModeBundle(createReadStream(bundle), uploadStage, { reuseInstalledFiles: true });
+  assert.equal(inode(uploadStage, frontendPath), inode(secondRoot, frontendPath), "TAR upload must avoid expanding unchanged files into separate allocations");
+  const tarBytes = readFileSync(bundle);
+  const frontendOffset = tarBytes.indexOf(Buffer.from(third.files[0].base64, "base64"));
+  assert.ok(frontendOffset > 0);
+  sameLengthWrongBytes.copy(tarBytes, frontendOffset);
+  writeFileSync(bundle, tarBytes);
+  await assert.rejects(readPortableModeBundle(createReadStream(bundle), join(root, "tampered-upload"), { reuseInstalledFiles: true }), /file is tampered/u);
+
+  rmSync(firstRoot, { recursive: true });
+  assert.equal(readFileSync(join(secondRoot, frontendPath), "utf8"), "<!doctype html><title>portable</title>");
+  assert.equal(readFileSync(join(peerRoot, frontendPath), "utf8"), "<!doctype html><title>portable</title>");
+
+  const npmCache = join(process.env.PI_CODING_AGENT_DIR, "mode-packs", "r", "a".repeat(40));
+  const npmPath = "node_modules/fixture-common/index.js";
+  const correct = Buffer.from("module.exports = 42;\n");
+  const stale = Buffer.from("module.exports = 43;\n");
+  mkdirSync(dirname(join(npmCache, npmPath)), { recursive: true });
+  writeFileSync(join(npmCache, ".portable-install.json"), JSON.stringify({
+    version: 5, nodeModulesHash: `sha256:${"a".repeat(64)}`,
+    dependencies: [{ package: "fixture-common", version: "1.0.0", integrity: "sha512-YQ==" }],
+  }));
+  writeFileSync(join(npmCache, npmPath), correct);
+  writeFileSync(join(npmCache, "node_modules/fixture-common/stale.js"), stale);
+  const mode = archive("custom.embedded-npm", "npm");
+  const embedded = archiveFile(`module-runtime/upstream/${npmPath}`, correct);
+  const corruptDonor = archiveFile("module-runtime/upstream/node_modules/fixture-common/stale.js", correct);
+  const fourth = await importPortableModePackage(createPortableModePackage({
+    ...mode, files: [...mode.files, embedded, corruptDonor],
+  }), cwd);
+  const fourthRoot = portableModePackageDirectory(fourth.packageContentHash);
+  assert.equal(inode(fourthRoot, embedded.path), inode(npmCache, npmPath), "bundled dependencies share matching files from the common npm tree");
+  assert.equal(readFileSync(join(fourthRoot, corruptDonor.path), "utf8"), correct.toString(), "a modified cache file cannot satisfy import");
+  assert.deepEqual(readFileSync(join(npmCache, "node_modules/fixture-common/stale.js")), stale);
+  rmSync(npmCache, { recursive: true });
+  assert.deepEqual(readFileSync(join(fourthRoot, embedded.path)), correct, "removing the common cache leaves the imported module complete");
+
+  if (process.platform === "win32") {
+    const donor = join(secondRoot, frontendPath);
+    const links = join(root, "windows-link-limit");
+    mkdirSync(links);
+    for (let index = statSync(donor).nlink; index < 1023; index++) linkSync(donor, join(links, String(index)));
+    const fallback = await importPortableModePackage(archive("custom.portable-link-limit", "limit"), cwd);
+    const fallbackRoot = portableModePackageDirectory(fallback.packageContentHash);
+    assert.notEqual(inode(secondRoot, frontendPath), inode(fallbackRoot, frontendPath));
+    assert.deepEqual(readFileSync(join(fallbackRoot, frontendPath)), readFileSync(donor));
+  }
+});
+
 test("module-owned harness and route validation travel in a typed, hash-checked package", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "pi-own-runtime-assets-"));
   const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
@@ -188,7 +281,7 @@ test("Course Builder and Study & Research transfer complete frontend and runtime
   const cwd = join(root, "project"); mkdirSync(cwd, { recursive: true });
   for (const [modeId, moduleId, expectedRoutes, extensionCount] of [
     ["course-builder", "course-builder", ["", "assignment-assets", "deck", "deck/sync", "export", "import", "link", "session", "study-assets", "teacher-notes", "teacher-notes/sync", "workflows"], 1],
-    ["study-research.study", "study-research", ["", "assignment", "environment", "execution", "execution/artifact", "export", "manuscript", "reading", "references", "research", "results", "review", "session", "source", "teaching", "visual-interaction", "visual-validation", "visualization", "workflow"], 6],
+    ["study-research.study", "study-research", ["", "assignment", "environment", "execution", "execution/artifact", "export", "learning", "manuscript", "reading", "references", "research", "results", "review", "session", "source", "teaching", "visual-interaction", "visual-validation", "visualization", "workflow"], 6],
   ]) {
     process.env.PI_CODING_AGENT_DIR = join(root, moduleId, "source-agent");
     process.env.PI_LEARNING_HARNESS_DIR = join(root, moduleId, "source-harness");
@@ -618,14 +711,14 @@ test("portable archive export/import preserves frontend and shared skill referen
   const listedAfterForeignTamper = await new ModePackStore().list(destinationCwd);
   assert.equal(listedAfterForeignTamper.packs.find((item) => item.definition.modePackId === imported.modePackId)?.selectable, true, "a corrupt unselected package cannot block another mode");
   const corrupt = listedAfterForeignTamper.packs.find((item) => item.definition.modePackId === alternative.modePackId);
-  assert.equal(corrupt?.selectable, false, "a corrupt package cannot remain selectable");
-  assert.match(corrupt?.packageError ?? "", /tampered/i);
-  await assert.rejects(new ModePackStore().resolve(alternative.modePackId, destinationCwd), /tampered/i, "selecting the corrupt package still fails its integrity check");
+  assert.equal(corrupt?.selectable, true, "metadata listing does not scan every package file");
+  await assert.rejects(new ModePackStore().resolve(alternative.modePackId, destinationCwd), /tampered/i, "loading the selected corrupted resource fails its integrity check");
   assert.match((await new ModePackStore().resolve(upgraded.modePackId, destinationCwd)).inventory.resourcesByKey.get("skill:portable.skill")?.text ?? "", /Use three/, "the valid package remains activatable after another package is quarantined");
 
   const invalid = archive("custom.bad");
   const unsupportedRuntime = archive("custom.student-runtime");
   const { contentHash: _oldRuntimeHash, ...runtimeDefinition } = unsupportedRuntime.definition;
+  void _oldRuntimeHash;
   runtimeDefinition.role = "student";
   runtimeDefinition.runtimeMode = "student-learn";
   runtimeDefinition.courseRequired = true;
@@ -649,6 +742,7 @@ test("portable archive export/import preserves frontend and shared skill referen
   duplicateSameBytes.definition.components[1].enabled = false;
   duplicateSameBytes.definition.components[1].required = false;
   const { contentHash: _priorDuplicateDefinitionHash, ...duplicateDefinition } = duplicateSameBytes.definition;
+  void _priorDuplicateDefinitionHash;
   duplicateSameBytes.definition = { ...duplicateDefinition, contentHash: contentHash(duplicateDefinition) };
   await assert.rejects(importPortableModePackage(duplicateSameBytes, destinationCwd), (error) => {
     assert.equal(error.code, "PORTABLE_MODE_IMPORT_CONFLICT");
@@ -660,6 +754,7 @@ test("portable archive export/import preserves frontend and shared skill referen
   wrongPlatform.targetPlatform = { os: process.platform === "win32" ? "linux" : "win32", arch: process.arch };
   wrongPlatform.packageContentHash = contentHash({ resources: wrongPlatform.resources, files: wrongPlatform.files.map(({ path, contentHash, bytes }) => ({ path, contentHash, bytes })), frontend: wrongPlatform.frontend, projectCapabilities: wrongPlatform.projectCapabilities, targetPlatform: wrongPlatform.targetPlatform, externalDependencies: wrongPlatform.externalDependencies });
   const { contentHash: _oldDefinitionHash, ...wrongDefinition } = wrongPlatform.definition;
+  void _oldDefinitionHash;
   wrongDefinition.packageContentHash = wrongPlatform.packageContentHash;
   wrongPlatform.definition = { ...wrongDefinition, contentHash: contentHash(wrongDefinition) };
   await assert.rejects(importPortableModePackage(wrongPlatform, destinationCwd), (error) => {
@@ -672,6 +767,7 @@ test("portable archive export/import preserves frontend and shared skill referen
   missingDependency.externalDependencies = [{ kind: "executable", name: "pi-own-certainly-absent-fixture" }];
   missingDependency.packageContentHash = contentHash({ resources: missingDependency.resources, files: missingDependency.files.map(({ path, contentHash, bytes }) => ({ path, contentHash, bytes })), frontend: missingDependency.frontend, projectCapabilities: missingDependency.projectCapabilities, targetPlatform: missingDependency.targetPlatform, externalDependencies: missingDependency.externalDependencies });
   const { contentHash: _priorDependencyDefinitionHash, ...dependencyDefinition } = missingDependency.definition;
+  void _priorDependencyDefinitionHash;
   dependencyDefinition.packageContentHash = missingDependency.packageContentHash;
   missingDependency.definition = { ...dependencyDefinition, contentHash: contentHash(dependencyDefinition) };
   await assert.rejects(importPortableModePackage(missingDependency, destinationCwd), (error) => {

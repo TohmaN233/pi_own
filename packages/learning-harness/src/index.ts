@@ -116,6 +116,8 @@ export class LearningHarnessError extends Error {
 
 export interface LearningHarnessOptions {
 	databasePath: string;
+	/** Web composition defers legacy learner state until a learner API is used. */
+	deferLegacyState?: boolean;
 }
 
 export interface ResearchExecutionInputBinding {
@@ -586,23 +588,125 @@ function parseCommittedProfileTransition(value: unknown): CommittedProfileTransi
  * entries are written through the supplied PiSessionStore.
  */
 export class LearningHarness {
-	readonly courseBuilder: CourseBuilderHost;
-	readonly projectWorkspaces: ProjectWorkspaceHost;
-	readonly studyResearch: StudyResearchHost;
-	readonly studyAssignments: StudyAssignmentHost;
-	readonly studyManuscripts: ManuscriptPatchHost;
-	readonly studyTeaching: StudyTeachingHost;
-	readonly studyAgentQueue: StudyAgentQueue;
-	readonly studyExecution: StudyExecutionQueue;
-	readonly studyCells: StudyCodeCells;
-	readonly courseHost = new CourseHost();
-	readonly knowledgeHost = new KnowledgeHost(this.courseHost);
-	readonly learningHost = new LearningHost();
-	private readonly assessmentHost = new AssessmentHost(new InMemorySolutionVault());
-
+	private readonly services = new Map<string, unknown>();
+	private service<T>(name: string, create: () => T): T {
+		this.assertHealthy();
+		if (!this.services.has(name)) {
+			const startedAt = performance.now();
+			const service = create();
+			this.services.set(name, service);
+			console.info("[learning-harness] domain initialized", {
+				name,
+				durationMs: performance.now() - startedAt,
+				...process.memoryUsage(),
+			});
+		}
+		return this.services.get(name) as T;
+	}
+	/** Diagnostics report actual successful constructions, without activating services. */
+	get initializedServices(): readonly string[] {
+		return [...(this.legacyReady ? ["legacy-learner"] : []), ...this.services.keys()];
+	}
+	get courseBuilder(): CourseBuilderHost {
+		return this.service("course-builder", () => new CourseBuilderHost(this.database));
+	}
+	get projectWorkspaces(): ProjectWorkspaceHost {
+		return this.service("project-workspaces", () => new ProjectWorkspaceHost(this.database));
+	}
+	get studyResearch(): StudyResearchHost {
+		return this.service("study-research", () => {
+			const host = new StudyResearchHost(this.database);
+			this.ensureResearchExecutionTables();
+			this.ensureEnvironmentPackageTables();
+			return host;
+		});
+	}
+	get studyAssignments(): StudyAssignmentHost {
+		return this.service("study-assignments", () => new StudyAssignmentHost(this.database, this.studyResearch));
+	}
+	get studyManuscripts(): ManuscriptPatchHost {
+		return this.service(
+			"study-manuscripts",
+			() =>
+				new ManuscriptPatchHost(this.database, this.studyResearch, {
+					storageRoot: join(dirname(this.databasePath), "manuscript-patches"),
+				}),
+		);
+	}
+	get studyTeaching(): StudyTeachingHost {
+		return this.service(
+			"study-teaching",
+			() => new StudyTeachingHost(this.database, this.studyResearch, this.courseBuilder),
+		);
+	}
+	get studyAgentQueue(): StudyAgentQueue {
+		return this.service("study-agent-queue", () => new StudyAgentQueue(this.database, this.studyResearch));
+	}
+	get studyExecution(): StudyExecutionQueue {
+		return this.service(
+			"study-execution",
+			() =>
+				new StudyExecutionQueue(this.database, this.studyResearch, {
+					canClaimNewExecution: () =>
+						!this.database.prepare("SELECT operation_id FROM pi_study_environment_package_lock LIMIT 1").get(),
+				}),
+		);
+	}
+	get studyCells(): StudyCodeCells {
+		return this.service("study-cells", () => new StudyCodeCells(this.database, this.studyResearch));
+	}
+	private legacyReady = false;
+	private legacyInitializing = false;
+	private coreCourseHost!: CourseHost;
+	private coreKnowledgeHost!: KnowledgeHost;
+	private coreLearningHost!: LearningHost;
+	private coreAssessmentHost!: AssessmentHost;
+	get courseHost(): CourseHost {
+		this.ensureLegacyState();
+		return this.coreCourseHost;
+	}
+	get knowledgeHost(): KnowledgeHost {
+		this.ensureLegacyState();
+		return this.coreKnowledgeHost;
+	}
+	get learningHost(): LearningHost {
+		this.ensureLegacyState();
+		return this.coreLearningHost;
+	}
+	private get assessmentHost(): AssessmentHost {
+		this.ensureLegacyState();
+		return this.coreAssessmentHost;
+	}
 	private readonly database: DatabaseSync;
 	private readonly databasePath: string;
-	private readonly sessions = new Map<string, HarnessSession>();
+	private readonly persistedSessions = new Map<string, HarnessSession>();
+	private get sessions(): Map<string, HarnessSession> {
+		this.ensureLegacyState();
+		return this.persistedSessions;
+	}
+	private ensureLegacyState(): void {
+		this.assertHealthy();
+		if (this.legacyReady || this.legacyInitializing) return;
+		this.legacyInitializing = true;
+		try {
+			this.coreCourseHost = new CourseHost();
+			this.coreKnowledgeHost = new KnowledgeHost(this.coreCourseHost);
+			this.coreLearningHost = new LearningHost();
+			this.coreAssessmentHost = new AssessmentHost(new InMemorySolutionVault());
+			this.restore();
+			this.legacyReady = true;
+			console.info("[learning-harness] legacy learner state initialized", {
+				sessions: this.persistedSessions.size,
+				...process.memoryUsage(),
+			});
+		} catch (error) {
+			this.persistenceFailure = error instanceof Error ? error : new Error(String(error));
+			throw error;
+		} finally {
+			this.legacyInitializing = false;
+		}
+	}
+
 	private persistenceFailure: Error | null = null;
 
 	constructor(options: LearningHarnessOptions) {
@@ -636,23 +740,7 @@ export class LearningHarness {
 					payload_json TEXT NOT NULL
 				);
 			`);
-			this.restore();
-			this.courseBuilder = new CourseBuilderHost(this.database);
-			this.projectWorkspaces = new ProjectWorkspaceHost(this.database);
-			this.studyResearch = new StudyResearchHost(this.database);
-			this.studyAssignments = new StudyAssignmentHost(this.database, this.studyResearch);
-			this.studyManuscripts = new ManuscriptPatchHost(this.database, this.studyResearch, {
-				storageRoot: join(dirname(options.databasePath), "manuscript-patches"),
-			});
-			this.studyTeaching = new StudyTeachingHost(this.database, this.studyResearch, this.courseBuilder);
-			this.studyAgentQueue = new StudyAgentQueue(this.database, this.studyResearch);
-			this.studyExecution = new StudyExecutionQueue(this.database, this.studyResearch, {
-				canClaimNewExecution: () =>
-					!this.database.prepare("SELECT operation_id FROM pi_study_environment_package_lock LIMIT 1").get(),
-			});
-			this.studyCells = new StudyCodeCells(this.database, this.studyResearch);
-			this.ensureResearchExecutionTables();
-			this.ensureEnvironmentPackageTables();
+			if (!options.deferLegacyState) this.ensureLegacyState();
 		} catch (error) {
 			this.database.close();
 			throw error;
@@ -751,7 +839,10 @@ export class LearningHarness {
 	}
 
 	/** Worker-facing state: waiting locks are finite; unknown locks require a user-visible reconciliation decision. */
-	environmentPackageDrainState(projectId: string): {
+	environmentPackageDrainState(
+		projectId: string,
+		canStartSession?: (sessionId: string) => boolean,
+	): {
 		queued: number;
 		runnable: number;
 		waiting: number;
@@ -778,7 +869,8 @@ export class LearningHarness {
 			)
 			.all(project) as unknown as EnvironmentPackagePayloadRow[];
 		const activeExecutionJobs = this.activeEnvironmentExecutionJobCount();
-		let runnable = 0,
+		let queued = 0,
+			runnable = 0,
 			waiting = 0,
 			needsInput = 0;
 		const blockingOperationIds = new Set<string>();
@@ -786,6 +878,8 @@ export class LearningHarness {
 			const operation = this.validateEnvironmentPackageOperationRecord(
 				this.decodeEnvironmentPackagePayload<EnvironmentPackageOperationRecord>(row, "package operation"),
 			);
+			if (canStartSession && !canStartSession(operation.sessionId)) continue;
+			queued++;
 			const plan = this.readEnvironmentPackagePlanByProject(project, operation.planId);
 			if (!plan || plan.revision !== operation.planRevision || plan.plan.contentHash !== operation.planHash)
 				throw new LearningHarnessError(
@@ -810,7 +904,7 @@ export class LearningHarness {
 			else waiting++;
 		}
 		return {
-			queued: rows.length,
+			queued,
 			runnable,
 			waiting,
 			needsInput,
@@ -896,6 +990,7 @@ export class LearningHarness {
 	claimEnvironmentPackageOperation(
 		projectId: string,
 		workerId: string,
+		canStartSession?: (sessionId: string) => boolean,
 	): { operation: EnvironmentPackageOperationRecord; plan: EnvironmentPackagePlanRecord } | null {
 		this.assertHealthy();
 		this.ensureEnvironmentPackageTables();
@@ -922,6 +1017,7 @@ export class LearningHarness {
 				const queued = this.validateEnvironmentPackageOperationRecord(
 					this.decodeEnvironmentPackagePayload<EnvironmentPackageOperationRecord>(row, "package operation"),
 				);
+				if (canStartSession && !canStartSession(queued.sessionId)) continue;
 				const plan = this.readEnvironmentPackagePlanByProject(project, queued.planId);
 				if (!plan || plan.revision !== queued.planRevision || plan.plan.contentHash !== queued.planHash)
 					throw new LearningHarnessError(
@@ -3012,9 +3108,10 @@ export class LearningHarness {
 			};
 		} catch (error) {
 			try {
-				this.assessmentHost.replacePublicState(publicState);
-				this.assessmentHost.replacePrivateState(privateState);
-				this.learningHost.replaceState(learningState);
+				// Persist has already disabled the public accessors. Restore the initialized hosts in place.
+				this.coreAssessmentHost.replacePublicState(publicState);
+				this.coreAssessmentHost.replacePrivateState(privateState);
+				this.coreLearningHost.replaceState(learningState);
 			} catch (rollbackError) {
 				this.persistenceFailure = new Error(
 					`Practice attempt rollback failed after ${error instanceof Error ? error.message : String(error)}: ${rollbackError instanceof Error ? rollbackError.message : String(rollbackError)}`,
@@ -3097,8 +3194,9 @@ export class LearningHarness {
 			return { draft: structuredClone(draft), receipt: structuredClone(receipt), event };
 		} catch (error) {
 			try {
-				this.knowledgeHost.replaceState(knowledgeState);
-				this.learningHost.replaceState(learningState);
+				// The public accessors must keep rejecting work after a failed commit.
+				this.coreKnowledgeHost.replaceState(knowledgeState);
+				this.coreLearningHost.replaceState(learningState);
 			} catch (rollbackError) {
 				this.persistenceFailure = new Error(
 					`Grounded publication rollback failed after ${error instanceof Error ? error.message : String(error)}: ${rollbackError instanceof Error ? rollbackError.message : String(rollbackError)}`,
@@ -3530,12 +3628,7 @@ export class LearningHarness {
 
 	/** Package installation waits for every admitted/preparing/running native execution, globally and transactionally. */
 	private activeEnvironmentExecutionJobCount(): number {
-		const row = this.database
-			.prepare(
-				"SELECT COUNT(*) AS count FROM pi_study_execution_job WHERE status NOT IN ('queued', 'succeeded', 'failed', 'cancelled', 'limit-reached', 'needs-input')",
-			)
-			.get() as { count: number };
-		return row.count;
+		return this.studyExecution.activeEnvironmentExecutionCount();
 	}
 
 	private completeEnvironmentPackageOperation(input: {

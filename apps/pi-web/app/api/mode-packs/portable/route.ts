@@ -2,10 +2,10 @@ import { NextResponse } from "next/server";
 import { createReadStream, existsSync, mkdirSync, rmSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { join, resolve } from "node:path";
-import { Readable, Transform } from "node:stream";
+import { Readable } from "node:stream";
 import { getGenericModePackStatus, getRpcSession, startRpcSession } from "@/lib/rpc-manager";
 import { exportPortableModePackage, exportPortableModePackageFiles, importPortableModePackage, importPortableModePackageFiles } from "@/lib/portable-mode-pack-service";
-import { readPortableModeBundle, writePortableModeBundle } from "@/lib/portable-mode-bundle";
+import { MAX_PORTABLE_MODE_BUNDLE_TRANSFER_BYTES, readPortableModeBundle, writePortableModeBundle } from "@/lib/portable-mode-bundle";
 import { portableModeTemporaryDirectory } from "@/lib/portable-mode-pack-registry";
 import { PortableModeImportConflictError } from "@/lib/portable-mode-import-preflight";
 import { isApiRequestAllowed } from "@/lib/request-security";
@@ -69,17 +69,18 @@ export async function POST(request: Request) {
     let definition;
     if (binary) {
       if (!request.body) throw new Error("Portable Mode Package body is empty");
+      const length = request.headers.get("content-length");
+      if (length !== null && (!/^\d+$/u.test(length) || !Number.isSafeInteger(Number(length)) || Number(length) > MAX_PORTABLE_MODE_BUNDLE_TRANSFER_BYTES)) throw new Error(`Portable Mode Package exceeds ${MAX_PORTABLE_MODE_BUNDLE_TRANSFER_BYTES} transfer bytes`);
       const temporaryRoot = portableModeTemporaryDirectory();
       const stage = join(temporaryRoot, `pi-own-import-${randomUUID()}`);
       if (resolve(stage) === resolve(temporaryRoot) || !resolve(stage).startsWith(`${resolve(temporaryRoot)}${process.platform === "win32" ? "\\" : "/"}`)) throw new Error("Portable import stage escaped temp directory");
       mkdirSync(stage, { recursive: false });
       try {
-        let received = 0;
-        const limit = new Transform({ transform(chunk: Buffer, _encoding, callback) {
-          received += chunk.byteLength;
-          callback(received > 2 * 1024 * 1024 * 1024 + 16 * 1024 * 1024 ? new Error("Portable Mode Package exceeds transfer limit") : null, chunk);
-        } });
-        const archive = await readPortableModeBundle(Readable.fromWeb(request.body as unknown as import("node:stream/web").ReadableStream).pipe(limit), stage);
+        // The shared reader enforces this same bound on actual streamed bytes,
+        // including requests with absent or incorrect Content-Length.
+        const archive = await readPortableModeBundle(
+          Readable.fromWeb(request.body as unknown as import("node:stream/web").ReadableStream), stage, { reuseInstalledFiles: true },
+        );
         definition = await importPortableModePackageFiles(archive, stage, status.runtime.cwd,
           url.searchParams.get("expectedRevision") === null ? 0 : Number(url.searchParams.get("expectedRevision")),
           url.searchParams.get("newModePackId") === null ? undefined : field(url.searchParams.get("newModePackId"), "newModePackId"));

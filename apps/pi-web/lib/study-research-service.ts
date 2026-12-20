@@ -1,9 +1,8 @@
-import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { contentHash } from "../../../packages/harness-core/src/index.ts";
 import { recoverModePackBindingHistory, type ModePackEntryLike } from "../../../packages/mode-pack-host/src/index.ts";
 import type { Scope, SourceVersionInput, StudyTask } from "../../../packages/study-research-host/src/index.ts";
 import { getLearningHarness } from "./harness-server";
-import { resolveSessionPath } from "./session-reader";
+import { openSessionManager, resolveSessionPath } from "./session-reader";
 import { assertStudyModeBoundary, studyModePhaseForSnapshot } from "./study-mode-policy";
 import { readStudySources, type StudySourceManifest } from "./study-source-reader";
 import { preferredStudySources } from "./study-source-preference";
@@ -18,7 +17,7 @@ export async function studyContext(sessionId: string, expectedPhaseRevision?: nu
   if (project.courseProjectId) throw new Error("Study uses an independent project without a course binding");
   const path = await resolveSessionPath(sessionId);
   if (!path) throw new Error("Pi conversation not found");
-  const manager = SessionManager.open(path);
+  const manager = openSessionManager(path);
   if (manager.getSessionId() !== sessionId) throw new Error("Pi conversation identity mismatch");
   const recovery = recoverModePackBindingHistory(manager.getEntries() as unknown as ModePackEntryLike[], sessionId);
   const snapshot = recovery.current?.snapshot;
@@ -50,7 +49,7 @@ export function studyTaskView(task: StudyTask) {
 }
 export type PublicStudyTask = ReturnType<typeof studyTaskView>;
 
-export async function studyWorkspaceState(sessionId: string) {
+export async function studyWorkspaceState(sessionId: string, { includeReasoningChains = false } = {}) {
   const { host, scope, project, phase, snapshot } = await studyContext(sessionId);
   const sources = preferredStudySources(host.listSources(scope).filter((source) => source.current));
   return {
@@ -60,6 +59,7 @@ export async function studyWorkspaceState(sessionId: string) {
     revision: host.projectRevision(scope).revision,
     sources,
     knowledge: host.getKnowledge(scope),
+    reasoningChains: includeReasoningChains ? host.learning.readChains(scope) : undefined,
     tasks: host.listTasks(scope).map(studyTaskView),
     visualizations: host.listVisualizations(scope),
     plans: host.listResearchPlans(scope),

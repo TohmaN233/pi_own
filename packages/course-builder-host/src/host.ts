@@ -1205,11 +1205,20 @@ export class CourseBuilderHost {
 			updatedAt: reviewedAt,
 		};
 		const next: SemesterPlan = { ...base, contentHash: contentHash(base) };
+		// Keep a contiguous history from the oldest revision still cited by a lesson.
+		const firstRetainedRevision =
+			decision === "approve"
+				? [...this.lessonPlans.values()].flat().reduce((oldest, lesson) => {
+						return lesson.projectId === project.projectId && lesson.semesterPlanId === planId
+							? Math.min(oldest, lesson.semesterPlanRevision)
+							: oldest;
+					}, current.revision)
+				: 1;
 		this.mutate(() =>
-			this.semesterPlans.set(
-				project.projectId,
-				decision === "approve" ? [next] : [...history.filter((item) => item.revision !== current.revision), next],
-			),
+			this.semesterPlans.set(project.projectId, [
+				...history.filter((item) => item.revision >= firstRetainedRevision && item.revision !== current.revision),
+				next,
+			]),
 		);
 		return clone(next);
 	}
@@ -1300,11 +1309,19 @@ export class CourseBuilderHost {
 			updatedAt: reviewedAt,
 		};
 		const next: LessonPlan = { ...base, contentHash: contentHash(base) };
+		const firstRetainedRevision =
+			decision === "approve"
+				? [...this.decks.values()].flat().reduce((oldest, deck) => {
+						return deck.projectId === project.projectId && deck.lessonPlanId === lessonPlanId
+							? Math.min(oldest, deck.lessonPlanRevision)
+							: oldest;
+					}, current.revision)
+				: 1;
 		this.mutate(() =>
-			this.lessonPlans.set(
-				lessonPlanId,
-				decision === "approve" ? [next] : [...history.filter((item) => item.revision !== current.revision), next],
-			),
+			this.lessonPlans.set(lessonPlanId, [
+				...history.filter((item) => item.revision >= firstRetainedRevision && item.revision !== current.revision),
+				next,
+			]),
 		);
 		return clone(next);
 	}

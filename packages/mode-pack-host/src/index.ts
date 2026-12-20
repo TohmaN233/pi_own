@@ -14,6 +14,7 @@ import {
 } from "../../profile-resource-host/src/index.ts";
 
 export * from "./portable-mode-package.ts";
+export * from "./portable-mode-package-index.ts";
 
 export const MODE_PACK_BINDING_CUSTOM_TYPE = "pi-own:mode-pack-binding";
 
@@ -362,9 +363,13 @@ export function assertModePackDefinitionIntegrity(value: unknown): ModePackDefin
 	return definition;
 }
 
-export function createRuntimeBuiltinModePacks(catalog: ResourceCatalog): Readonly<Record<string, ModePackDefinition>> {
+export function createRuntimeBuiltinModePacks(
+	catalog: ResourceCatalog,
+	include: (modePackId: string) => boolean = () => true,
+): Readonly<Record<string, ModePackDefinition>> {
 	const entries: Array<readonly [string, ModePackDefinition]> = [];
 	for (const [modePackId, draft] of Object.entries(BUILTIN_MODE_PACK_DRAFTS)) {
+		if (!include(modePackId)) continue;
 		const normalized: ModePackDraft =
 			draft.role === "general" && !draft.courseRequired
 				? {

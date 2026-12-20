@@ -27,7 +27,7 @@ function customDraft(overrides = {}) {
 		components: [
 			{ type: "plugin", id: "learning-harness", required: true, enabled: true },
 			{ type: "workflow", id: "teach-back", required: true, enabled: true },
-			{ type: "skill", id: "education.feynman-teach-back", required: true, enabled: true },
+			{ type: "skill", id: "shared.personal-skill-builder", required: true, enabled: true },
 		],
 		systemPrompt: "Use concrete statistical examples and require the learner to explain assumptions.",
 		instructions: ["Prefer notation already used by the course."],
@@ -42,7 +42,7 @@ test("built-in Mode Packs pin prompt, skill, plugin, and workflow identities", (
 	assert.equal(tutor.modePackId, "student-learn");
 	assert.equal(tutor.runtimeMode, "student-learn");
 	assert.ok(tutor.components.some((item) => item.type === "plugin" && item.id === "learning-harness"));
-	assert.ok(tutor.components.some((item) => item.type === "skill" && item.id === "education.lesson-blueprint"));
+	assert.ok(!tutor.components.some((item) => item.type === "skill" && item.id.startsWith("education.")));
 	assert.ok(tutor.components.some((item) => item.type === "workflow" && item.id === "tutor"));
 	assert.match(tutor.contentHash, /^sha256:[0-9a-f]{64}$/u);
 
@@ -56,7 +56,7 @@ test("built-in Mode Packs pin prompt, skill, plugin, and workflow identities", (
 	assert.equal(snapshot.mode, "student-learn");
 	assert.ok(snapshot.resources.some((item) => item.kind === "prompt" && item.id === "workflow:tutor"));
 	assert.ok(snapshot.instructions.some((item) => /Mode Pack: Tutor/u.test(item)));
-	assert.ok(snapshot.instructions.some((item) => /plan backward/iu.test(item)));
+	assert.ok(snapshot.instructions.some((item) => /Workflow tutor/iu.test(item)));
 });
 
 test("custom Mode Packs are strictly parsed, content-addressed, and resolved into immutable snapshots", () => {

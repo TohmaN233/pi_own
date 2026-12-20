@@ -60,6 +60,10 @@ test("teacher TeX edits save new shared drafts without a runtime; PDF previews a
   const sourceSaveResponse = await assignmentAssets.POST(req({ sessionId: second, assignmentId: assignment.assignmentId, path: "Solution.Rmd", source: longSource, expectedHash: loadedSource.sourceHash, compile: false }));
   assert.equal(sourceSaveResponse.status, 200, await sourceSaveResponse.text());
   assert.equal(await import("node:fs/promises").then(({ readFile }) => readFile(rmdPath, "utf8")), longSource, "Assignment source saves preserve whitespace and may exceed identifier length");
+  const downloadedSource = await assignmentAssets.GET(new Request(`http://127.0.0.1:30141/api/course-builder/assignment-assets?${assignmentQuery}&download=1`, { headers: { host: "127.0.0.1:30141" } }));
+  assert.equal(downloadedSource.status, 200);
+  assert.match(downloadedSource.headers.get("content-disposition"), /^attachment;/);
+  assert.equal(await downloadedSource.text(), longSource);
   // Checkpoint writes use the same dormant teacher workspace, with independent revisions.
   const [reference] = host.importMaterials(sid, [{ name: "example.R", kind: "text", sourceBytes: Buffer.from("x <- 1\nx + 1\n"), extractedText: "x <- 1\nx + 1\n" }], 1);
   const coverageBody = { sessionId: second, action: "save_checkpoint", expectedRevision: 0, draft: { lessonPlanId: lesson.lessonPlanId, lessonRevision: 1, deckId: deck.deckId, deckRevision: 2, coverage: [{ materialId: reference.materialId, sourceHash: reference.sourceHash, unit: "lines", start: 1, end: 2, summary: "Assignment and arithmetic" }], completed: ["Predict R output"], remaining: ["Functions"], nextLesson: "Begin with functions after a brief recall question." } };
@@ -91,6 +95,12 @@ test("teacher TeX edits save new shared drafts without a runtime; PDF previews a
     const filePdf = `/api/files/${encodeFilePathForApi(localPdf)}?type=read&sessionId=${second}`;
     const assignmentPdfPath = join(assignmentDirectory, "Assignment.pdf"); writeFileSync(assignmentPdfPath, "%PDF-1.4\n%%EOF");
     const assignmentPdf = `/api/course-builder/assignment-assets?sessionId=${second}&assignmentId=${assignment.assignmentId}&path=Assignment.pdf&type=pdf`;
+    const assignmentPdfDownload = await assignmentAssets.GET(new Request(`http://127.0.0.1:30141${assignmentPdf}&download=1`, { headers: { host: "127.0.0.1:30141" } }));
+    assert.equal(assignmentPdfDownload.status, 200);
+    assert.match(assignmentPdfDownload.headers.get("content-disposition"), /^attachment;/);
+    assert.match(assignmentPdfDownload.headers.get("content-type"), /^application\/pdf/);
+    const assignmentPdfInline = await assignmentAssets.GET(new Request(`http://127.0.0.1:30141${assignmentPdf}`, { headers: { host: "127.0.0.1:30141" } }));
+    assert.match(assignmentPdfInline.headers.get("content-disposition"), /^inline;/);
     for (const file of [coursePdf, filePdf, assignmentPdf]) {
       const output = await pdfContent.GET(new Request(`http://127.0.0.1:30141/api/pdf-content?file=${encodeURIComponent(file)}`, { headers: { host: "127.0.0.1:30141" } }));
       assert.equal(output.status, 200); assert.match(output.headers.get("content-type"), /^application\/json/);

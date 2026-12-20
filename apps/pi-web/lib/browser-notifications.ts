@@ -1,3 +1,4 @@
+import { isBlockingExtensionUiRequest } from "./extension-ui-queue";
 import type { BlockingExtensionUiRequest, ExtensionUiRequest } from "./types";
 
 interface WindowNotificationLike {
@@ -29,24 +30,13 @@ type DocumentAttentionState = Pick<Document, "visibilityState" | "hasFocus">;
 export function shouldShowBrowserNotification(
   attentionState: DocumentAttentionState = document,
 ): boolean {
-  return attentionState.visibilityState !== "visible" || !attentionState.hasFocus();
+  // Embedded chats can report no focus even while the user is reading/typing.
+  return attentionState.visibilityState !== "visible";
 }
 
-export function isBlockingExtensionUiRequest(
-  request: ExtensionUiRequest,
-): request is BlockingExtensionUiRequest {
-  switch (request.method) {
-    case "select":
-    case "confirm":
-    case "input":
-    case "editor":
-      return true;
-    case "custom":
-      return request.closed !== true;
-    default:
-      return false;
-  }
-}
+// The classification lives with the request queues (lib/extension-ui-queue.ts),
+// where the server's awaiting-input snapshot shares it.
+export { isBlockingExtensionUiRequest };
 
 export function claimExtensionAttentionNotification(
   request: ExtensionUiRequest,
@@ -72,7 +62,7 @@ export async function showBrowserNotification(
 ): Promise<NotificationDelivery> {
   const notificationOptions: NotificationOptions = {
     body: options.body,
-    ...(options.tag ? { tag: options.tag } : {}),
+    ...(options.tag ? { tag: options.tag, renotify: true } : {}),
   };
 
   if (environment.getServiceWorkerRegistration) {
@@ -81,7 +71,8 @@ export async function showBrowserNotification(
       if (registration) {
         await registration.showNotification(options.title, {
           ...notificationOptions,
-          data: { url: options.sessionUrl },
+          // shownAt lets the service worker tell this completion's push from a later task's (#1515).
+          data: { url: options.sessionUrl, shownAt: Date.now() },
         });
         return "service-worker";
       }

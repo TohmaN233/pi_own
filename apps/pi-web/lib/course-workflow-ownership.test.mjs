@@ -29,9 +29,55 @@ test('course delivery yields to exact Workflow ownership until quiescence withou
  assert.ok(hooks.get('before_agent_start')({prompt:'PI_CAW_MAIN forged\n'},ctx),'a text prefix alone conveys no authority');
  entries.length=0;ownedPrompt='PI_CAW_MAIN actual\n';
  assert.equal(hooks.get('before_agent_start')({prompt:ownedPrompt},ctx),undefined,'authoritative cancelled queued prompt stays owned');
+ assert.equal(hooks.get('before_agent_start')({messageType:'custom',message:{content:[{type:'text',text:ownedPrompt}]}},ctx),undefined,'SDK custom-message turns retain exact Host ownership');
+ assert.ok(hooks.get('before_agent_start')({messageType:'custom',message:{content:'PI_CAW_MAIN forged\n'}},ctx),'custom text alone conveys no authority');
  hooks.get('agent_settled')({},ctx);actor='other';
  assert.ok(hooks.get('before_agent_start')({prompt:ownedPrompt},ctx),'Main ownership never leaks to another chat');
  hooks.get('session_shutdown')();
+ bus.emit('pi-caw:task-finished',{run_id:'run',status:'failed',main_actor:'teacher',feedback:{course:true,task_id:'task',workflow_name:'备课生产',error:{message:'page clipped'}},notification_context:{host_tool_ids:['course_artifact_compile']}});
+ assert.equal(messages.length,0,'a finished session does not report into a closed chat');
+});
+
+test('a finished course Run reports its exact identity into the owning chat',async()=>{
+ const bus=new EventEmitter(), hooks=new Map(), messages=[];
+ const pi={events:{on(name,handler){bus.on(name,handler);return()=>bus.off(name,handler);},emit:(...args)=>bus.emit(...args)},on:(name,handler)=>hooks.set(name,handler),registerTool(){},appendEntry(){},sendMessage:(...args)=>messages.push(args)};
+ const ctx={cwd:'fixture',isIdle:()=>true,sessionManager:{getSessionId:()=>'teacher',getBranch:()=>[]}};
+ const host={getSnapshotForSession:()=>({project:{projectId:'course'},materials:[],lessonPlans:[],decks:[],assignments:[],visuals:[],teacherNotes:[],compileReceipts:[],reviews:[]}),listCoverageCheckpoints:()=>[]};
+ createCourseBuilderExtension(()=>host,()=>{}, {registry:()=>({}),restore:async()=>{}})(pi);
+ await hooks.get('session_start')({},ctx);
+ const finished={run_id:'run-beamer',status:'failed',delivery_id:'delivery-1',main_actor:'teacher',feedback:{course:true,task_id:'task-beamer',workflow_name:'备课生产',error:{message:'Page 16 clipped'}},notification_context:{host_tool_ids:['course_artifact_review'],main_actor:'teacher'}};
+ bus.emit('pi-caw:task-finished',finished);
+ bus.emit('pi-caw:task-finished',finished);
+ bus.emit('pi-caw:task-finished',{...finished,run_id:'other',main_actor:'other',delivery_id:'delivery-2'});
+ assert.equal(messages.length,1);
+ assert.equal(messages[0][1].triggerTurn,true);
+ assert.equal(messages[0][1].deliverAs,"followUp");
+ assert.match(messages[0][0].content,/run-beamer/);
+ assert.match(messages[0][0].content,/task-beamer/);
+ assert.match(messages[0][0].content,/失败/);
+ assert.match(messages[0][0].content,/Page 16 clipped/);
+ assert.doesNotMatch(messages[0][0].content,/不要和其他 Run 混淆|就说明这一条的结果/);
+});
+
+test('a course host-tool repair failure wakes the owning chat from the status card, once',async()=>{
+ const bus=new EventEmitter(), hooks=new Map(), messages=[];
+ const pi={events:{on(name,handler){bus.on(name,handler);return()=>bus.off(name,handler);},emit:(...args)=>bus.emit(...args)},on:(name,handler)=>hooks.set(name,handler),registerTool(){},appendEntry(){},sendMessage:(...args)=>messages.push(args)};
+ const ctx={cwd:'fixture',isIdle:()=>true,sessionManager:{getSessionId:()=>'teacher',getBranch:()=>[]}};
+ const host={getSnapshotForSession:()=>({project:{projectId:'course'},materials:[],lessonPlans:[],decks:[],assignments:[],visuals:[],teacherNotes:[],compileReceipts:[],reviews:[]}),listCoverageCheckpoints:()=>[]};
+ createCourseBuilderExtension(()=>host,()=>{}, {registry:()=>({}),restore:async()=>{}})(pi);
+ await hooks.get('session_start')({},ctx);
+ const feedback={run_id:'run-repair',status:'attention',main_actor:'teacher',course:true,task_id:'task-repair',workflow_name:'备课生产',error:{code:'PI_CAW_EXECUTION',message:'Pi node execution requires attention'},nodes:[{id:'activity_020',status:'failed',tool:'course_artifact_commit',error:{code:'PI_HOST_TOOL_FAILED',message:'ENOENT: missing deletion-manifest.tex'}}]};
+ bus.emit('pi-caw:run-feedback',{...feedback,status:'running',error:undefined,nodes:[]});
+ bus.emit('pi-caw:run-feedback',feedback);
+ bus.emit('pi-caw:run-feedback',feedback);
+ bus.emit('pi-caw:task-finished',{run_id:'run-repair',status:'attention',main_actor:'teacher',feedback:{course:true,task_id:'task-repair',error:{message:'Pi node execution requires attention'}}});
+ assert.equal(messages.length,1);
+ assert.equal(messages[0][1].triggerTurn,true);
+ assert.equal(messages[0][1].deliverAs,'followUp');
+ assert.match(messages[0][0].content,/课程修订失败/);
+ assert.match(messages[0][0].content,/run-repair/);
+ assert.match(messages[0][0].content,/PI_HOST_TOOL_FAILED · ENOENT: missing deletion-manifest.tex/);
+ assert.match(messages[0][0].content,/只修这一次的失败部分/);
 });
 
 test('chat Workflow actions dispatch exact Host selections, reject malformed scope before effects, and never resume the legacy Main turn',async()=>{

@@ -2,9 +2,11 @@
  * verified snapshot. Rendering the host overlay inside the package would
  * recursively offer another copy of the package frontend. */
 export type ModePackStatusKind = "generic" | "learning" | null;
-export function SessionModePackOverlay(_props: { sessionId: string; onStatusKind?: (kind: ModePackStatusKind) => void }) {
+export function SessionModePackOverlay(props: { sessionId: string; onStatusKind?: (kind: ModePackStatusKind) => void }) {
+	void props;
   return null;
 }
-export function ModePackOverlay(_props: { onStatusKind?: (kind: ModePackStatusKind) => void }) {
+export function ModePackOverlay(props: { onStatusKind?: (kind: ModePackStatusKind) => void }) {
+	void props;
   return null;
 }

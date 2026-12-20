@@ -19,11 +19,15 @@ import {
 } from "../packages/study-execution-host/src/environment-package-changes.ts";
 import { createProjectPythonEnvironment } from "../packages/study-execution-host/src/environments.ts";
 import { runStudyEnvironmentWorker } from "../apps/pi-web/lib/study-environment-worker-service.ts";
+import { withValidationScratch } from "./validation-scratch.mjs";
 
 const execFileAsync = promisify(execFile);
-const root = resolve(".artifacts/study-research/environment-packages/test-fixture");
-const recoveryRoot = resolve(".artifacts/study-research/environment-recovery/test-fixture");
-const ownershipRoot = resolve(".artifacts/study-research/environment-ownership/test-fixture");
+
+async function saveEvidence(scope, name, value) {
+	const directory = resolve(".artifacts/study-research", scope);
+	await mkdir(directory, { recursive: true });
+	await writeFile(join(directory, name), JSON.stringify(value, null, 2) + "\n", "utf8");
+}
 
 async function buildFixtureWheel(directory) {
 	const program = [
@@ -93,7 +97,7 @@ async function buildRUserLibraryShadow(rscript, rLibrary) {
 	});
 }
 
-function setupHarness(projectDirectory) {
+function setupHarness(root, projectDirectory) {
 	const harness = new LearningHarness({ databasePath: join(root, "environment-packages.sqlite") });
 	harness.projectWorkspaces.create({ id: "environment-project", title: "Environment fixture", cwd: projectDirectory, courseProjectId: null, defaults: null });
 	harness.projectWorkspaces.move("environment-session-a", "environment-project");
@@ -107,7 +111,7 @@ function setupHarness(projectDirectory) {
 	};
 }
 
-function setupExecutionFenceHarness(projectDirectory) {
+function setupExecutionFenceHarness(root, projectDirectory) {
 	const projectId = "environment-fence-project";
 	const sessionId = "environment-fence-session";
 	const harness = new LearningHarness({ databasePath: join(root, "environment-execution-fence.sqlite") });
@@ -150,9 +154,7 @@ function enqueueFenceExecution(fixture) {
 	}).job;
 }
 
-test("offline fixture package plan is pinned, consent-gated, durably claimed, and final-inventory validated", { concurrency: false }, async () => {
-	if (process.platform !== "win32") return;
-	await rm(root, { recursive: true, force: true });
+test("offline fixture package plan is pinned, consent-gated, durably claimed, and final-inventory validated", { skip: process.platform !== "win32" }, () => withValidationScratch("study-environment-packages", async root => {
 	const projectDirectory = join(root, "project");
 	await mkdir(projectDirectory, { recursive: true });
 	const python = await createProjectPythonEnvironment({ projectDirectory });
@@ -167,7 +169,7 @@ test("offline fixture package plan is pinned, consent-gated, durably claimed, an
 	assert.deepEqual(plan.packages.map((item) => [item.name, item.version, item.change, item.direct]), [["study-fixture-package", "1.0.0", "install", true]]);
 	assert.match(plan.packages[0].sourceHash, /^sha256:[a-f0-9]{64}$/u);
 
-	const fixture = setupHarness(projectDirectory);
+	const fixture = setupHarness(root, projectDirectory);
 	try {
 		const persisted = fixture.harness.saveEnvironmentPackagePlan(fixture.scopeA, plan);
 		const first = fixture.harness.queueEnvironmentPackageOperation(fixture.scopeA, {
@@ -280,7 +282,7 @@ test("offline fixture package plan is pinned, consent-gated, durably claimed, an
 			(error) => error?.code === "PACKAGE_ENVIRONMENT_BUSY",
 		);
 
-		const executionFence = setupExecutionFenceHarness(projectDirectory);
+		const executionFence = setupExecutionFenceHarness(root, projectDirectory);
 		try {
 			const fencePlan = executionFence.harness.saveEnvironmentPackagePlan(executionFence.scope, consentPlan);
 			const fenceOperation = executionFence.harness.queueEnvironmentPackageOperation(executionFence.scope, {
@@ -345,18 +347,17 @@ test("offline fixture package plan is pinned, consent-gated, durably claimed, an
 		} finally {
 			executionFence.harness.close();
 		}
-		await writeFile(join(root, "latest-evidence.json"), JSON.stringify({
+		await saveEvidence("environment-packages", "latest-evidence.json", {
 			plan: { planId: plan.planId, inventoryHash: plan.inventoryHash, packages: plan.packages },
 			result: { installed: result.installed, finalInventoryHash: result.finalInventoryHash },
 			operations: operations.map((item) => ({ operationId: item.operationId, status: item.status, attempts: item.attempts })),
-		}, null, 2) + "\n", "utf8");
+		});
 	} finally {
 		fixture.harness.close();
 	}
-});
+}));
 
-test("R inventory and no-op final validation use the fixed Rscript with an isolated user library", { concurrency: false }, async () => {
-	if (process.platform !== "win32") return;
+test("R inventory and no-op final validation use the fixed Rscript with an isolated user library", { skip: process.platform !== "win32" }, () => withValidationScratch("study-r-environment", async root => {
 	const rscript = process.env.STUDY_RSCRIPT_EXE ?? "C:\\Program Files\\R\\R-4.5.1\\bin\\Rscript.exe";
 	await access(rscript);
 	const rLibrary = join(root, "r-user-library");
@@ -445,17 +446,15 @@ test("R inventory and no-op final validation use the fixed Rscript with an isola
 	await access(`${retainedSupervisor}.config`);
 	const evaluatedR = await execFileAsync(rscript, ["--vanilla","-e","stopifnot(fixtureParent::fixture_value()==2);cat('dependency-result=2')"], {windowsHide:true,env:{...process.env,R_LIBS_USER:rLibrary}});
 	assert.match(evaluatedR.stdout,/dependency-result=2/);
-	await writeFile(join(root, "r-inventory-evidence.json"), JSON.stringify({
+	await saveEvidence("environment-packages", "r-inventory-evidence.json", {
 		rscript, rLibrary, mass: { name: mass.name, version: mass.version }, inventoryHash: result.finalInventoryHash,
 		dependencyOrder: dependencyPlan.packages.map((entry) => entry.name),
 		changedPlanInstalled: installedR.installed, finalInventoryHash: installedR.finalInventoryHash, dependencyResult: 2,
 		supervisedInstallers,
-	}, null, 2) + "\n", "utf8");
-});
+	});
+}));
 
-test("unknown package recovery fences a live process, proves inventory, rejects stale PIDs, and a replacement worker drains a pre-claim crash", { concurrency: false, timeout: 60000 }, async () => {
-	if (process.platform !== "win32") return;
-	await rm(recoveryRoot, { recursive: true, force: true });
+test("unknown package recovery fences a live process, proves inventory, rejects stale PIDs, and a replacement worker drains a pre-claim crash", { skip: process.platform !== "win32", timeout: 60000 }, () => withValidationScratch("study-environment-recovery", async recoveryRoot => {
 	const projectDirectory = join(recoveryRoot, "project");
 	await mkdir(projectDirectory, { recursive: true });
 	const python = await createProjectPythonEnvironment({ projectDirectory });
@@ -608,11 +607,9 @@ test("unknown package recovery fences a live process, proves inventory, rejects 
 	} finally {
 		reopened.close();
 	}
-});
+}));
 
-test("state polling fences a sole crashed claim and the worker drains a later runnable environment", { concurrency: false, timeout: 60000 }, async () => {
-	if (process.platform !== "win32") return;
-	await rm(ownershipRoot, { recursive: true, force: true });
+test("state polling fences a sole crashed claim and the worker drains a later runnable environment", { skip: process.platform !== "win32", timeout: 60000 }, () => withValidationScratch("study-environment-ownership", async ownershipRoot => {
 	const projectDirectory = join(ownershipRoot, "project");
 	await mkdir(projectDirectory, { recursive: true });
 	const databasePath = join(ownershipRoot, "learning-harness.sqlite");
@@ -734,16 +731,16 @@ test("state polling fences a sole crashed claim and the worker drains a later ru
 		const operations = harness.listEnvironmentPackageOperations(scope);
 		assert.equal(operations.find((operation) => operation.operationId === blockedQueued.operationId)?.status, "queued");
 		assert.equal(operations.find((operation) => operation.operationId === runnableOperation.operationId)?.status, "succeeded");
-		await writeFile(join(ownershipRoot, "state-watchdog-evidence.json"), JSON.stringify({
+		await saveEvidence("environment-ownership", "state-watchdog-evidence.json", {
 			crashedOperationId: crashedOperation.operationId,
 			blockedQueuedOperationId: blockedQueued.operationId,
 			runnableOperationId: runnableOperation.operationId,
 			beforeDrain,
 			workerResult: result,
 			operations: operations.map(({ operationId, status, installer }) => ({ operationId, status, installer })),
-		}, null, 2) + "\n", "utf8");
+		});
 	} finally {
 		if (crashWorker && crashWorker.exitCode === null && crashWorker.signalCode === null) crashWorker.kill();
 		harness.close();
 	}
-});
+}));

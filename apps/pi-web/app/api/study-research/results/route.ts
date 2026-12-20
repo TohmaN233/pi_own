@@ -1,3 +1,4 @@
+import { startupRouteRefusal } from "@/lib/startup-route-admission";
 import { isApiRequestAllowed } from "@/lib/request-security";
 import { readStudyRequest, studyApiError, studyInteger, studyText } from "@/lib/study-api-request";
 import {
@@ -32,6 +33,8 @@ function analysisDraft(value: unknown): ResearchAnalysisDraftInput {
 }
 
 export async function GET(request: Request) {
+  const startupRefusal = startupRouteRefusal("/api/study-research"); if (startupRefusal) return startupRefusal;
+
 	if (!isApiRequestAllowed(request)) return Response.json({ error: "Untrusted request" }, { status: 403 });
 	try {
 		return Response.json(await studyResearchResultsState(studyText(new URL(request.url).searchParams.get("sessionId"), "sessionId")), {
@@ -44,6 +47,8 @@ export async function GET(request: Request) {
 
 /** Formal confirmation is intentionally only a same-origin browser event, never a Pi tool action. */
 export async function POST(request: Request) {
+  const startupRefusal = startupRouteRefusal("/api/study-research"); if (startupRefusal) return startupRefusal;
+
 	if (!isStudyBrowserMutation(request)) return Response.json({ error: "Untrusted browser mutation" }, { status: 403 });
 	try {
 		const body = await readStudyRequest(request);

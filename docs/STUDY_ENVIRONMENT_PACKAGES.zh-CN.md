@@ -2,7 +2,7 @@
 
 `/api/study-research/environment` 提供一个只给同源浏览器使用的包计划界面。它不是通用终端、任意 URL 下载器或模型工具入口。`POST` 必须通过 `isStudyBrowserMutation`；模型、renderer 消息和普通 API 调用都不能制造安装同意。
 
-Python 只解析和安装项目目录里的 `.study-python-venv`，并要求它已经由 Python cell 创建。R 只使用 R 已存在的普通用户库路径，不请求管理员权限。开发和回归测试绝不使用该 R 用户库；测试创建的 venv、wheel 和临时目录都在 `.artifacts/study-research/environment-packages` 或 `environment-ownership` 内。
+Python 只解析和安装项目目录里的 `.study-python-venv`，并要求它已经由 Python cell 创建。R 只使用 R 已存在的普通用户库路径，不请求管理员权限。开发和回归测试使用隔离库。测试的 venv、wheel、SQLite 和运行目录位于 `.artifacts/validation-scratch/` 下的独立目录，成功后回收，失败时保留诊断目录。小型 JSON 证据另存到 `.artifacts/study-research/environment-packages/` 和 `environment-ownership/`。
 
 ## 冻结计划与同意
 

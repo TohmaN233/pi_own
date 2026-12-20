@@ -1,3 +1,4 @@
+import { startupRouteRefusal } from "@/lib/startup-route-admission";
 import { NextResponse } from "next/server";
 import { getLearningHarness } from "@/lib/harness-server";
 import { harnessHttpStatus, logHarnessOperationalError } from "@/lib/harness-http";
@@ -13,6 +14,8 @@ function requireString(body: Record<string, unknown>, field: string): string {
 
 /** Switch the already-bound learner session; course and role are derived server-side. */
 export async function POST(request: Request) {
+  const startupRefusal = startupRouteRefusal("/api/harness"); if (startupRefusal) return startupRefusal;
+
   try {
     const body = await request.json();
     if (!body || typeof body !== "object" || Array.isArray(body)) throw new Error("Expected a JSON object");

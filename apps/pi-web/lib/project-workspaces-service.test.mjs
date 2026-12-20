@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { cpSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -32,7 +33,7 @@ test("an existing generic conversation moves into a course only after Course Bui
 		for (const [key, value] of Object.entries(saved)) {
 			if (value === undefined) delete process.env[key]; else process.env[key] = value;
 		}
-		rmSync(root, { recursive: true, force: true });
+		await rm(root, { recursive: true, force: true, maxRetries: process.platform === "win32" ? 10 : 0, retryDelay: 100 });
 	});
 
 	const sessionId = rpc.createPersistedGenericSession(cwd, "Existing discussion");

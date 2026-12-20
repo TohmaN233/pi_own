@@ -1,8 +1,12 @@
 import type { Metadata, Viewport } from "next";
 import { PwaRegistration } from "@/components/PwaRegistration";
+import { HostLauncherPresence } from "@/components/HostLauncherPresence";
+import { THEME_INIT_SCRIPT } from "@/lib/theme";
 import "katex/dist/katex.min.css";
 import "./globals.css";
 import "./settings.css";
+import "./sidebar.css";
+import "./sidebar-menu.css";
 
 // Keep UI fonts local: restricted/offline builders must not fetch Google Fonts.
 const localFontStyle = { "--font-noto-mono": "'Noto Sans Mono'" } as React.CSSProperties;
@@ -11,7 +15,6 @@ export const metadata: Metadata = {
   title: "Pi Web",
   description: "Pi Web interface for the pi coding agent",
   applicationName: "Pi Web",
-  manifest: "/manifest.webmanifest",
   icons: {
     icon: [
       {
@@ -57,6 +60,7 @@ export default function RootLayout({
   return (
     <html lang="en" translate="no" className="notranslate" style={localFontStyle} suppressHydrationWarning>
       <head>
+        <link rel="manifest" href="/manifest.webmanifest" crossOrigin="use-credentials" />
         <meta name="google" content="notranslate" />
         {process.env.NODE_ENV === "development" && <script dangerouslySetInnerHTML={{
           // Run from fresh HTML: an older worker may still serve cached client bundles.
@@ -64,13 +68,14 @@ export default function RootLayout({
         }} />}
         <script
           dangerouslySetInnerHTML={{
-            __html: `(function(){try{var t=localStorage.getItem("pi-theme");var dark=t==="dark"||((t==null||t===""||t==="auto")&&window.matchMedia("(prefers-color-scheme: dark)").matches);if(dark)document.documentElement.classList.add("dark")}catch(e){}})();`,
+            __html: THEME_INIT_SCRIPT,
           }}
         />
       </head>
       <body translate="no" className="notranslate" suppressHydrationWarning>
         {children}
         <PwaRegistration />
+        {process.env.PI_WEB_LAUNCHER_PID && <HostLauncherPresence />}
       </body>
     </html>
   );

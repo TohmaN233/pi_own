@@ -3,10 +3,10 @@ import { randomUUID } from "node:crypto";
 import { getGenericModePackStatus, initializeModePackProjectCapability } from "@/lib/rpc-manager";
 import { initializeSpecKit, inspectSpecKit } from "@/lib/code-mode-spec-kit";
 import { isApiRequestAllowed } from "@/lib/request-security";
-import { activePortableModePackageForSnapshot } from "@/lib/portable-mode-pack-registry";
+import { activePortableModePackageManifestForSnapshot } from "@/lib/portable-mode-pack-registry";
 export const dynamic = "force-dynamic";
 function sessionId(value: unknown): string { if (typeof value !== "string" || !value.trim()) throw new Error("sessionId is required"); return value.trim(); }
-async function capabilitySession(id: string) { const status = await getGenericModePackStatus(id); const snapshot = status.runtime.binding?.snapshot; const archive = snapshot?.packageContentHash ? activePortableModePackageForSnapshot(snapshot) : null; if (!snapshot || !archive?.projectCapabilities.includes("spec-kit")) throw new Error("Spec Kit is not enabled by the active Mode Pack"); return { status, snapshot }; }
+async function capabilitySession(id: string) { const status = await getGenericModePackStatus(id); const snapshot = status.runtime.binding?.snapshot; const archive = snapshot?.packageContentHash ? activePortableModePackageManifestForSnapshot(snapshot) : null; if (!snapshot || !archive?.projectCapabilities.includes("spec-kit")) throw new Error("Spec Kit is not enabled by the active Mode Pack"); return { status, snapshot }; }
 export async function GET(request: Request) {
   try {
     const { status, snapshot } = await capabilitySession(sessionId(new URL(request.url).searchParams.get("sessionId")));

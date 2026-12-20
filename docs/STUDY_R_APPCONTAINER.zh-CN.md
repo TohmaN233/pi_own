@@ -66,7 +66,7 @@ node --test scripts/study-r-appcontainer.test.mjs
 - profile/workspace 终态删除，同时 stdout/stderr、图形和 attestation 留在 host output。
 
 最近一次定向运行的机器可复核数据写在
-[`latest-evidence.json`](../.artifacts/study-research/r-appcontainer/test-runs/latest-evidence.json)。
+[`latest-evidence.json`](../.artifacts/study-research/r-appcontainer/test-runs/latest-evidence.json)。验证成功后回收隔离运行目录和复制的 R 运行时，JSON 中的临时路径用于追溯本次运行。失败时在 `.artifacts/validation-scratch/` 保留完整夹具。
 
 ## 未开放能力
 

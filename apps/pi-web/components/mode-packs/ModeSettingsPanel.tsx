@@ -152,7 +152,7 @@ export function ModeSettingsPanel({ sessionId, section = "all" }: { sessionId: s
         </article>)}
       </div>}
       {(section === "all" || section === "prompt") && <label className={styles.field}>此模式的系统提示词<textarea aria-label="此模式的系统提示词" value={prompt} disabled={busy || !data.snapshotId} onChange={(event) => { dirty.current = true; setPrompt(event.target.value); }} rows={10}/><small>随模式自动切换；修改只保存到当前会话的此模式。工具权限、课程隔离和审批规则由 Host 执行。</small></label>}
-      {(section === "all" || section === "skills") && <><p className={styles.path}>本地技能库：<code>{data.skillDirectory}</code></p><p>勾选决定当前模式的组合。“已加载”表示运行时已装入；必需技能由模式合同固定。要从模式包中彻底移除默认 Skill，请编辑包并启用新修订。</p>
+      {(section === "all" || section === "skills") && <><p className={styles.path}>本地技能库：<code>{data.skillDirectory}</code></p><p>各模式使用自己的 Skill 组合；通用技能库只决定可选资源。“已加载”表示当前运行时已装入。</p>
       {data.kind === "generic" && data.modePackId && <a href={`/mode-packs?sessionId=${encodeURIComponent(sessionId)}&editModePackId=${encodeURIComponent(data.modePackId)}`}>编辑当前模式包默认 Skill（可移除）</a>}
       <div className={styles.skills}>{data.skills.map((skill) => <article key={skill.id}>
         <label><input type="checkbox" checked={selected[skill.id] ?? skill.enabled} disabled={busy || skill.required || !data.snapshotId} onChange={(event) => { dirty.current = true; setSelected((current) => ({ ...current, [skill.id]: event.target.checked })); }}/><strong>{skill.name}</strong><span>{skill.required ? "必需 · " : ""}{skill.loaded ? "已加载" : skill.enabled ? "已选，待加载" : "未启用"}</span></label>

@@ -21,7 +21,7 @@ let disposed = false;
 const tasks = new Set();
 const pageViews = [];
 const fileIdentity = new URLSearchParams(location.search).get("file");
-const sourceSync = new URLSearchParams(location.search).get("sourceSync") === "1";
+let sourceSync = new URLSearchParams(location.search).get("sourceSync") === "1";
 const parentOrigin = new URLSearchParams(location.search).get("parentOrigin") === "null" ? "null" : location.origin;
 const parentTargetOrigin = parentOrigin === "null" ? "*" : location.origin;
 let sourceLocation;
@@ -36,7 +36,22 @@ function markSource(view) {
 }
 window.addEventListener("message", (event) => {
   const value = event.data;
-  if (!sourceSync || !pdf || event.source !== parent || event.origin !== parentOrigin || value?.type !== "pi-pdf-jump" || value.file !== fileIdentity) return;
+  if (event.source !== parent || event.origin !== parentOrigin || value?.file !== fileIdentity) return;
+  if (value.type === "pi-pdf-source-sync" && typeof value.enabled === "boolean") {
+    sourceSync = value.enabled;
+    if (!sourceSync) { sourceLocation = undefined; for (const view of pageViews) markSource(view); }
+    return;
+  }
+  if (!pdf) return;
+  if (value.type === "pi-pdf-restore") {
+    if (!Number.isSafeInteger(value.page) || value.page < 1 || !Number.isFinite(value.offset) || Math.abs(value.offset) > 1 || !Number.isFinite(value.left) || value.left < 0 || !Number.isFinite(value.zoom) || value.zoom < .25 || value.zoom > 3 || typeof value.fitWidth !== "boolean") return;
+    zoom = value.zoom; fitWidth = value.fitWidth;
+    layout(false);
+    restoreViewport(value);
+    reportViewport();
+    return;
+  }
+  if (!sourceSync || value.type !== "pi-pdf-jump") return;
   if (!Number.isSafeInteger(value.page) || value.page < 1 || value.page > pdf.numPages || ![value.x, value.y, value.width, value.height].every(Number.isFinite)) return;
   sourceLocation = value;
   for (const view of pageViews) markSource(view);
@@ -73,7 +88,8 @@ async function draw(view, epoch) {
   canvas.height = Math.ceil(viewport.height * ratio);
   view.element.replaceChildren(canvas);
   markSource(view);
-  if (sourceSync) canvas.addEventListener("dblclick", (event) => {
+  canvas.addEventListener("dblclick", (event) => {
+    if (!sourceSync) return;
     const bounds = canvas.getBoundingClientRect();
     const natural = view.page.getViewport({ scale: 1 });
     parent.postMessage({ type: "pi-pdf-source-location", file: fileIdentity, page: view.number, x: (event.clientX - bounds.left) * natural.width / bounds.width, y: (event.clientY - bounds.top) * natural.height / bounds.height }, parentTargetOrigin);
@@ -90,7 +106,24 @@ async function draw(view, epoch) {
     if (epoch === generation && !disposed) fail(error);
   } finally { tasks.delete(task); }
 }
-function layout() {
+function readingViewport() {
+  const top = pages.scrollTop;
+  const view = pageViews.find((item) => item.element.offsetTop - pages.offsetTop + item.element.clientHeight > top + 24) ?? pageViews.at(-1);
+  if (!view?.element.clientHeight) return null;
+  return { page: view.number, offset: (top - (view.element.offsetTop - pages.offsetTop)) / view.element.clientHeight, left: pages.scrollLeft, zoom, fitWidth };
+}
+function restoreViewport(value) {
+  const view = pageViews[Math.min(value.page, pageViews.length) - 1];
+  pages.scrollTop = Math.max(0, view.element.offsetTop - pages.offsetTop + value.offset * view.element.clientHeight);
+  pages.scrollLeft = value.left;
+  updatePage(view.number);
+}
+function reportViewport() {
+  const value = readingViewport();
+  if (value) parent.postMessage({ type: "pi-pdf-viewport", file: fileIdentity, ...value }, parentTargetOrigin);
+}
+function layout(preservePosition = true) {
+  const position = preservePosition ? readingViewport() : null;
   const epoch = ++generation;
   observer?.disconnect();
   for (const task of tasks) task.cancel();
@@ -111,6 +144,7 @@ function layout() {
     observer.observe(view.element);
   }
   document.getElementById("zoom-label").textContent = `${Math.round(zoom * 100)}%`;
+  if (position) { restoreViewport(position); reportViewport(); }
 }
 async function open() {
   const file = new URLSearchParams(location.search).get("file");
@@ -141,7 +175,7 @@ async function open() {
     pages.append(element); pageViews.push({ page, number, element, epoch: 0, scale: 1 });
   }
   for (const control of [pageNumber, zoomIn, zoomOut, fit]) control.disabled = false;
-  updatePage(1); layout();
+  updatePage(1); layout(false);
   parent.postMessage({ type: "pi-pdf-ready", file: fileIdentity }, parentTargetOrigin);
 }
 previous.onclick = () => goToPage(Number(pageNumber.value) - 1);
@@ -155,6 +189,7 @@ pages.onscroll = () => {
   const top = pages.getBoundingClientRect().top;
   const current = pageViews.find((view) => view.element.getBoundingClientRect().bottom > top + 24);
   if (current) updatePage(current.number);
+  reportViewport();
 };
 const resize = new ResizeObserver(() => { clearTimeout(resizeTimer); if (pdf) resizeTimer = setTimeout(layout, 120); });
 resize.observe(pages);

@@ -40,6 +40,10 @@ test("builds one exact install command for every Pi core package", () => {
     "@earendil-works/pi-agent-core@0.99.2",
     "@earendil-works/pi-ai@0.99.2",
     "@earendil-works/pi-coding-agent@0.99.2",
+    "@earendil-works/pi-codemode@0.99.2",
+    "@earendil-works/pi-mcp@0.99.2",
+    "@earendil-works/pi-schema@0.99.2",
+    "@earendil-works/pi-telemetry@0.99.2",
     "@earendil-works/pi-tui@0.99.2",
   ]);
 });

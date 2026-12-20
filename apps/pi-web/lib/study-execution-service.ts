@@ -12,6 +12,8 @@ import { freezeStudyCellInputs } from "./study-execution-inputs";
 import { studyExecutionResources, validateStudyExecutionResources } from "./study-execution-resources";
 import { studyContext } from "./study-research-service";
 import { publicStudyError } from "./study-api-request";
+import { getStartupConfig } from "./startup-config";
+import { assertStudyWorkerEnabled, studyWorkerEnvironment } from "./startup-worker-admission";
 
 export const terminalStudyExecution = (status: string) => ["succeeded", "failed", "cancelled", "limit-reached", "needs-input"].includes(status);
 
@@ -43,9 +45,11 @@ async function workerScript() {
 }
 
 async function ensureWorker() {
+  assertStudyWorkerEnabled();
   const paths = executionPaths();
   await mkdir(paths.runRootDirectory, { recursive: true });
-  const worker = await getLearningHarness().ensureStudyExecutionCoordinator({ ...paths, scriptPath: await workerScript(), intervalMs: 1000 });
+  const worker = await getLearningHarness().ensureStudyExecutionCoordinator({ ...paths, scriptPath: await workerScript(), intervalMs: 1000,
+    environment: studyWorkerEnvironment(getAgentDir()), startupConfigFingerprint: getStartupConfig().fingerprint });
   return { requested: true, status: worker.status };
 }
 

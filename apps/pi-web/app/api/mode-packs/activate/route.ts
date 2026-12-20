@@ -1,3 +1,6 @@
+import { getStartupConfig } from "@/lib/startup-config";
+import { assertStartupModeSelection } from "@/lib/startup-mode-admission";
+import { ModePackStore } from "@/lib/mode-pack-store";
 import { NextResponse } from "next/server";
 import { getLearningHarness } from "@/lib/harness-server";
 import {
@@ -34,7 +37,8 @@ export async function POST(request: Request) {
     const expectedSnapshotId = nullableString(body.expectedSnapshotId, "expectedSnapshotId");
     operation = { sessionId, modePackId };
     console.info("[mode-pack] activation requested", operation);
-    const learner = getLearningHarness().findCurrentSession(sessionId);
+    assertStartupModeSelection(new ModePackStore().getCustom(modePackId) ?? modePackId);
+    const learner = getStartupConfig().capabilities.learningHarness ? getLearningHarness().findCurrentSession(sessionId) : null;
     if (learner) {
       if (expectedSnapshotId === null) throw new Error("Learning Mode Pack activation requires the active snapshot id");
       const wasReplay = learner.profileTransitionHistory.some((item) => item.idempotencyKey === idempotencyKey);
@@ -74,6 +78,7 @@ export async function POST(request: Request) {
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     console.error("[mode-pack] activation failed", { ...operation, durationMs: Date.now() - startedAt, reason: message });
+    if (message.includes("MODE_DISABLED_AT_STARTUP")) return NextResponse.json({ error: message, code: "MODE_DISABLED_AT_STARTUP" }, { status: 403 });
     const status = /not found|unknown mode pack/iu.test(message)
       ? 404
       : /conflict|changed before|already in progress|wait for/iu.test(message)

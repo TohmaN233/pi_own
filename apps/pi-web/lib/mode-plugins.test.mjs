@@ -9,6 +9,22 @@ const jiti = createJiti(import.meta.url, { tsconfigPaths: true });
 const { ModePackStore } = await jiti.import("./mode-pack-store.ts");
 const { readModePlugins } = await jiti.import("./mode-plugins.ts");
 const { bundledCodeModePackage } = await jiti.import("./bundled-code-mode-package.ts");
+const { parseStartupConfig } = await jiti.import("./startup-config.ts");
+
+test("education startup lists only selected plugins and does not need the Coding archive", (t) => {
+  const previous = globalThis.__piStartupConfig;
+  t.after(() => { globalThis.__piStartupConfig = previous; });
+  const store = { listCustom: () => [] };
+  globalThis.__piStartupConfig = parseStartupConfig("general,course-builder,study-research");
+  const plugins = readModePlugins(store);
+  assert.deepEqual([...new Set(plugins.map(plugin => plugin.modePackId))], [
+    "course-builder", "study-research.research", "study-research.study",
+  ]);
+  globalThis.__piStartupConfig = parseStartupConfig("course-builder");
+  assert.deepEqual(readModePlugins(store).map(plugin => plugin.id), ["course-builder"]);
+  globalThis.__piStartupConfig = parseStartupConfig("general");
+  assert.deepEqual(readModePlugins(store), []);
+});
 
 test("plugin inventory includes current mode-owned selections without calling package manager", (t) => {
   const root = mkdtempSync(join(tmpdir(), "pi-own-mode-plugins-"));

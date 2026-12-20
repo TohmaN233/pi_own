@@ -2,6 +2,7 @@ import { Type } from "typebox";
 import type { PublishedGroundedAnswer } from "../../../packages/learning-harness/src/index.ts";
 import { HARNESS_CONTRACT_VERSION, type AnswerClaim, type AnswerDraft, type GroundingPacket } from "../../../packages/harness-contracts/src/index.ts";
 import type { ExtensionAPI, InlineExtension } from "@earendil-works/pi-coding-agent";
+import { beforeAgentStartText } from "./before-agent-start";
 import { deterministicId } from "../../../packages/harness-core/src/index.ts";
 import { getLearningHarness } from "./harness-server";
 import { SUBAGENT_CONTROL_TOOL_NAMES } from "./subagents";
@@ -196,7 +197,8 @@ export function createLearningHarnessExtension(
     factory(pi: ExtensionAPI) {
       pi.on("before_agent_start", (event) => {
         const currentSessionId = resolveSessionId();
-        const run = gate.begin(currentSessionId, event.prompt);
+        const prompt = beforeAgentStartText(event);
+        const run = gate.begin(currentSessionId, prompt);
         let systemPrompt = event.systemPrompt;
         try {
           const current = dependencies.findCurrentSession(currentSessionId) as {
@@ -221,7 +223,7 @@ export function createLearningHarnessExtension(
             gate.disable(run);
             return { systemPrompt };
           }
-          run.packet = dependencies.searchCurrentCourse(currentSessionId, event.prompt);
+          run.packet = dependencies.searchCurrentCourse(currentSessionId, prompt);
         } catch (error) {
           run.failure = formatIssues(error);
           console.error("[learning-harness] failed to issue Grounding Packet", { sessionId: currentSessionId, runId: run.runId, error });

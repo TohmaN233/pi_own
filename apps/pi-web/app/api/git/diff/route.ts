@@ -1,11 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
+import { lstatSync } from "fs";
+import path from "path";
 import { getAllowedFileRoots, isExistingFilePathAllowed, isFilePathAllowed, isWindowsAbsolutePath } from "@/lib/file-access";
 import { getGitFileDiff } from "@/lib/git-changes";
+import { isDiffTargetWithinRoots } from "@/lib/git-diff-path-security";
 
 export async function GET(request: NextRequest) {
   try {
-    const cwd = request.nextUrl.searchParams.get("cwd")?.trim() ?? "";
-    const filePath = request.nextUrl.searchParams.get("path")?.trim() ?? "";
+    const cwd = request.nextUrl.searchParams.get("cwd") ?? "";
+    const filePath = request.nextUrl.searchParams.get("path") ?? "";
     if (!cwd || (!cwd.startsWith("/") && !isWindowsAbsolutePath(cwd))) {
       return NextResponse.json({ error: "cwd must be an absolute path" }, { status: 400 });
     }
@@ -17,14 +20,13 @@ export async function GET(request: NextRequest) {
     if (!isFilePathAllowed(cwd, allowedRoots) || !isFilePathAllowed(filePath, allowedRoots)) {
       return NextResponse.json({ error: "Access denied" }, { status: 403 });
     }
-    // The cwd must resolve inside an allowed root. The file itself may no
-    // longer exist when Git reports it as deleted; getGitFileDiff verifies
-    // that the requested path belongs to this repository and its status.
-    if (!isExistingFilePathAllowed(cwd, allowedRoots)) {
+    // Verify the target as well as the cwd: a repository junction can point
+    // outside the allowed roots, including when the requested file is deleted.
+    if (!isExistingFilePathAllowed(cwd, allowedRoots) || !isDiffTargetWithinRoots(filePath, allowedRoots)) {
       return NextResponse.json({ error: "Access denied" }, { status: 403 });
     }
 
-    return NextResponse.json(await getGitFileDiff(cwd, filePath));
+    return NextResponse.json(await getGitFileDiff(cwd, filePath, allowedRoots));
   } catch (error) {
     return NextResponse.json({ error: error instanceof Error ? error.message : String(error) }, { status: 500 });
   }

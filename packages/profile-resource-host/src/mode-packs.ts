@@ -197,11 +197,7 @@ export const BUILTIN_MODE_PACK_DRAFTS: Readonly<Record<string, ModePackDraft>> =
 			...BASE.components,
 			component("prompt", "education.tutor"),
 			component("workflow", "tutor"),
-			component("skill", "education.lesson-blueprint", false),
-			component("skill", "education.learning-to-learn", false),
-			component("skill", "education.evidence-ledger", false),
-			component("skill", "education.curriculum-continuity", false),
-			component("skill", "education.learn-by-doing", false),
+
 			component("skill", "shared.personal-skill-builder", false),
 		],
 		systemPrompt:
@@ -218,12 +214,7 @@ export const BUILTIN_MODE_PACK_DRAFTS: Readonly<Record<string, ModePackDraft>> =
 		externalKnowledgePolicy: "deny",
 		courseRequired: true,
 		tools: ["codemode"],
-		components: [
-			...BASE.components,
-			component("prompt", "education.practice"),
-			component("workflow", "practice"),
-			component("skill", "education.learning-to-learn", false),
-		],
+		components: [...BASE.components, component("prompt", "education.practice"), component("workflow", "practice")],
 		systemPrompt:
 			"You are a practice coach for the active course. Let the learner attempt the task before giving an answer. Use the Assessment Host's recorded attempt, hint levels and solution capabilities as the authority. Diagnose the smallest correctable gap, give one targeted hint and invite a retry. Explain errors without doing all the learner's work. Adapt difficulty to actual evidence of understanding and finish with a nearby transfer task when useful. Never bypass the answer gate or expose teacher-only resources.",
 	},
@@ -242,8 +233,6 @@ export const BUILTIN_MODE_PACK_DRAFTS: Readonly<Record<string, ModePackDraft>> =
 			...BASE.components,
 			component("prompt", "education.teach-back"),
 			component("workflow", "teach-back"),
-			component("skill", "education.feynman-teach-back"),
-			component("skill", "education.learning-to-learn", false),
 		],
 		systemPrompt:
 			"Use the learner's explanation as the working object. Do not replace it with a lecture before diagnosing the smallest gap.",
@@ -259,12 +248,7 @@ export const BUILTIN_MODE_PACK_DRAFTS: Readonly<Record<string, ModePackDraft>> =
 		externalKnowledgePolicy: "deny",
 		courseRequired: true,
 		tools: ["codemode", "create_visual_spec", "get_course_context", "validate_visual_artifact"],
-		components: [
-			...BASE.components,
-			component("workflow", "visual-lab"),
-			component("skill", "education.visual-explanation"),
-			component("skill", "education.learn-by-doing"),
-		],
+		components: [...BASE.components, component("workflow", "visual-lab")],
 		systemPrompt:
 			"Create only bounded structured visualization specifications and validated deterministic artifacts.",
 	},
@@ -282,14 +266,8 @@ export const BUILTIN_MODE_PACK_DRAFTS: Readonly<Record<string, ModePackDraft>> =
 		components: [
 			...BASE.components,
 			component("prompt", "teacher.prep"),
-			component("skill", "education.lesson-blueprint", true, "native-skill"),
-			component("skill", "education.learning-to-learn", true, "native-skill"),
-			component("skill", "education.curriculum-continuity", true, "native-skill"),
-			component("skill", "education.evidence-ledger", true, "native-skill"),
+
 			component("skill", "shared.revision-discipline", true, "native-skill"),
-			component("skill", "education.learn-by-doing", true, "native-skill"),
-			component("skill", "education.visual-explanation", true, "native-skill"),
-			component("skill", "education.feynman-teach-back", false, "native-skill"),
 		],
 		systemPrompt: "Prepare and revise educational material without exposing teacher-only resources to students.",
 	},

@@ -4,14 +4,14 @@
     {
       "id": "course-production",
       "path": "course-production.workflow.json",
-      "revisionHash": "dd1a7245422e98a5ac2e97cb8dda5bf85a236a01cfec5b259d07dd739fe6403d",
-      "sha256": "48b66d766708e095693e623f3fbefec9b1d4a25b79c844855a33f9f103ffad8d"
+      "revisionHash": "9596938cb7ba72a37f933f5877442b45572264a919bfc89d7f056a2e9b5b544b",
+      "sha256": "f08f5493d0e959f2b971ccd465afbf619ca420156cab2dca7e733857637d8c1d"
     },
     {
       "id": "study-explanation",
       "path": "study-explanation.workflow.json",
-      "revisionHash": "98e8e4bf08aeaaff2231519034d168381be279462338f57c2bffd2126771b435",
-      "sha256": "9da6bff9727036045149a059088b7bd76510d654d456de9a4e9fe30de3b4e405"
+      "revisionHash": "dc7be13c2a3d8f5953e5cb0ab05b6c6f191a251c7ea2ee44390260e7f71449dd",
+      "sha256": "463b7d37be3a8ee4adcac2e5a13b81463534914323e8cabf05f6b0a21265ad62"
     }
   ]
 }

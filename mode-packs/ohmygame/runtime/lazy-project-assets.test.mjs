@@ -1,0 +1,40 @@
+import assert from "node:assert/strict";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { readLazyProjectAsset } from "./lazy-project-assets.mjs";
+
+test("summary assets preserve old covers, current precedence, story thumbnails and safe paths", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "pi-own-lazy-assets-"));
+  t.after(async () => {
+    const local = path.relative(os.tmpdir(), root);
+    assert.ok(local && !path.isAbsolute(local) && !local.startsWith(".."));
+    await rm(root, { recursive: true, force: true });
+  });
+  const workspacePath = path.join(root, "workspace"), storagePath = path.join(root, "storage");
+  await mkdir(path.join(workspacePath, ".ohmygame/local/thumbnails"), { recursive: true });
+  await mkdir(storagePath);
+  const project = { workspacePath, storagePath, type: "general", appearance: { logo: true } };
+  await writeFile(path.join(storagePath, "cover.webp"), "legacy cover");
+  await writeFile(path.join(storagePath, "logo.webp"), "legacy logo");
+  assert.equal((await readLazyProjectAsset(project, "cover")).toString(), "legacy cover");
+  assert.equal((await readLazyProjectAsset(project, "logo")).toString(), "legacy logo");
+  assert.equal(await readFile(path.join(storagePath, "cover.webp"), "utf8"), "legacy cover");
+  await writeFile(path.join(workspacePath, ".ohmygame/cover.webp"), "current cover");
+  assert.equal((await readLazyProjectAsset(project, "cover")).toString(), "current cover");
+  await writeFile(path.join(workspacePath, ".ohmygame/cover-state.json"), JSON.stringify({ mode: "auto" }));
+  await writeFile(path.join(storagePath, "cover-auto.webp"), "old automatic");
+  assert.equal((await readLazyProjectAsset(project, "cover")).toString(), "old automatic");
+  assert.equal(await readLazyProjectAsset({ ...project, appearance: { cover: "template" } }, "cover"), undefined);
+  await rm(path.join(storagePath, "cover-auto.webp"));
+  await writeFile(path.join(workspacePath, "graph.json"), JSON.stringify({ entryNodeId: "scene-2", nodes: [{ id: "scene-1" }, { id: "scene-2" }] }));
+  await writeFile(path.join(workspacePath, ".ohmygame/local/thumbnails/scene-2.webp"), "story thumbnail");
+  assert.equal((await readLazyProjectAsset({ ...project, type: "interactive-story" }, "cover")).toString(), "story thumbnail");
+  assert.equal((await readLazyProjectAsset({ ...project, type: "interactive-story", appearance: { cover: "template" } }, "cover")).toString(), "story thumbnail");
+  const external = path.join(root, "outside"), badWorkspace = path.join(root, "bad-workspace");
+  await mkdir(external); await mkdir(badWorkspace);
+  await writeFile(path.join(external, "cover.webp"), "private");
+  await symlink(external, path.join(badWorkspace, ".ohmygame"), "junction");
+  await assert.rejects(readLazyProjectAsset({ ...project, workspacePath: badWorkspace }, "cover"), { code: "OHMYGAME_WORKSPACE_PATH_UNSAFE" });
+});

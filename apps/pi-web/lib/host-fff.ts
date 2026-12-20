@@ -6,6 +6,7 @@ import { mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import { isHostPluginEnabled } from "./host-plugin-settings";
+import { transformHostPlugin } from "./host-plugin-loader";
 
 /** One Pi Web search capability for every session that enables workspace
  * search. It is installed with the host, never claimed by a mode package. */
@@ -36,16 +37,15 @@ async function loadHostFffExtensionFactory(): Promise<ExtensionFactory> {
     "@earendil-works/pi-tui": tui,
     "@sinclair/typebox": typebox,
   };
-  const compiler = createJiti(import.meta.url, { moduleCache: false, fsCache: false, virtualModules, tryNative: false });
+  const owner = packageRoot.replace(/\\/gu, "/").toLocaleLowerCase("en-US");
   const loader = createJiti(import.meta.url, {
     moduleCache: false, fsCache: false, virtualModules, tryNative: false,
     transform(options) {
       const filename = options.filename?.replace(/\\/gu, "/").toLocaleLowerCase("en-US") ?? "";
-      const owner = packageRoot.replace(/\\/gu, "/").toLocaleLowerCase("en-US");
       const prelude = filename.startsWith(`${owner}/`)
         ? `import hostProcess from "node:process";\nconst process = Object.assign(Object.create(hostProcess), { env: Object.assign(Object.create(hostProcess.env), ${JSON.stringify(environment)}) });\n`
         : "";
-      return { code: compiler.transform({ ...options, source: `${prelude}${options.source}` }) };
+      return transformHostPlugin({ ...options, source: `${prelude}${options.source}` });
     },
   });
   const entry = join(packageRoot, "src", "index.ts");

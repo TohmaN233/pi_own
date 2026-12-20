@@ -3,15 +3,17 @@ import type { LearningHarness } from "../../../packages/learning-harness/src/ind
 import { EnvironmentPackageChangeError, executeEnvironmentPackagePlan } from "../../../packages/study-execution-host/src/environment-package-changes.ts";
 
 /** Drains durable operations without importing the interactive Pi session lifecycle. */
-export async function runStudyEnvironmentWorker(harness: LearningHarness, input: { projectId: string; workerId: string }) {
+export async function runStudyEnvironmentWorker(harness: LearningHarness, input: { projectId: string; workerId: string; canStartSession?: (sessionId: string) => boolean }) {
   let completed = 0;
   let failed = 0;
   let unknown = 0;
   let needsInput = 0;
   while (true) {
-    const claim = harness.claimEnvironmentPackageOperation(input.projectId, input.workerId);
+    const claim = harness.claimEnvironmentPackageOperation(input.projectId, input.workerId, input.canStartSession);
     if (!claim) {
-      const state = harness.environmentPackageDrainState(input.projectId);
+      // A resource fence can prevent claim before it inspects any parent. Ask
+      // for eligible durable queue state instead of inferring it from callbacks.
+      const state = harness.environmentPackageDrainState(input.projectId, input.canStartSession);
       if (state.queued === 0) break;
       // An unknown environment blocks only its own key. Keep draining a later
       // runnable environment and report the reconciliation need after it is done.

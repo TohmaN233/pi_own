@@ -1,5 +1,7 @@
+import { assertStartupModeSelection } from "./startup-mode-admission";
+import { getStartupConfig, parseStartupConfig, isModeEnabledAtStartup, assertModeEnabledAtStartup } from "./startup-config";
 import { createHash } from "crypto";
-import { existsSync, readFileSync, statSync } from "fs";
+import { existsSync, readFileSync, realpathSync, statSync } from "fs";
 import { basename, dirname, extname, join, relative, resolve } from "path";
 import {
   DefaultPackageManager,
@@ -40,7 +42,7 @@ import { assertStudyModeBoundary } from "./study-mode-policy";
 import { STUDY_RESEARCH_DRAFTS } from "./study-research-pack";
 import { resolveShellTools } from "./powershell-settings";
 import { nativeMcpDirectToolNames } from "./pi-builtin-mode-extensions";
-import { portableModePackageDirectory, readHistoricalSharedProvider, readLatestPortableModePackages, readPortableModePackage } from "./portable-mode-pack-registry";
+import { findPortableModeIntegrityFile, portableModePackageDirectory, readHistoricalSharedProvider, readLatestPortableModePackages, readPortableModePackage, readPortableModePackageManifest, verifyStoredPortableFile } from "./portable-mode-pack-registry";
 import { resolveSharedResourceProviders, sharedResourceClaims, type SharedResourceClaim } from "./portable-mode-shared-resources";
 import { bundledCodeModePackage } from "./bundled-code-mode-package";
 import { portablePackageRuntimeDirectory, type PortableModePackageSelection } from "./portable-mode-package-install";
@@ -209,7 +211,7 @@ function runtimeResource(options: {
   };
 }
 
-function builtinResources(toolsOnly = false): RuntimeModeResource[] {
+function builtinResources(toolsOnly = false, config = getStartupConfig()): RuntimeModeResource[] {
   const tools: RuntimeModeResource[] = MODE_PACK_TOOL_NAMES.map((id) => ({
     kind: "tool",
     id,
@@ -237,7 +239,11 @@ function builtinResources(toolsOnly = false): RuntimeModeResource[] {
     scope: "platform",
     synthetic: true,
   };
-  const modeResources = createBuiltinModeResources().map((entry) => {
+  // A mode switch gates runtimes, not the shared resource catalog or the
+  // user's selections. Both all-mode and selective startup use this path.
+  const modeResources = createBuiltinModeResources()
+    .filter(entry => config.capabilities.learningHarness || !entry.id.startsWith("education."))
+    .map((entry) => {
     const text = entry.instructions.join("\n\n");
     if (entry.kind !== "skill") {
       return {
@@ -275,26 +281,26 @@ function builtinResources(toolsOnly = false): RuntimeModeResource[] {
   // The app is a source-vendored local workspace. Resolve its physical extension,
   // not a synthetic plugin: the Pi loader must genuinely register its tools.
   const extensionPath = [resolve(process.cwd(), "lib/course-builder-extension.ts"), resolve(process.cwd(), "apps/pi-web/lib/course-builder-extension.ts")].find(existsSync);
-  const courseResources = extensionPath ? [
+  const courseResources = config.capabilities.courseWorkspace && extensionPath ? [
     runtimeResource({kind:"extension",id:"course-builder",title:"Course Builder",paths:[extensionPath],source:"pi-own",scope:"platform"}),
   ] : [];
   const studyResources: RuntimeModeResource[] = [];
-  for (const [id, filename] of [
+  for (const [id, filename] of (config.capabilities.studyWorkspace ? [
     ["study-research", "study-research-extension.ts"],
     ["study-visualization", "study-visualization-extension.ts"],
     ["research-execution", "research-execution-extension.ts"],
     ["study-results", "study-results-extension.ts"],
     ["study-manuscript", "study-manuscript-extension.ts"],
     ["study-assignment", "study-assignment-extension.ts"],
-  ]) {
+  ] : [])) {
     const path = [resolve(process.cwd(), "lib", filename), resolve(process.cwd(), "apps/pi-web/lib", filename)].find(existsSync);
     if (path) studyResources.push(runtimeResource({ kind: "extension", id, title: id, paths: [path], source: "pi-own", scope: "platform" }));
   }
-  for (const [id, folder] of [
+  for (const [id, folder] of (config.capabilities.studyWorkspace ? [
     ["study.paper-learning", "paper-learning"],
     ["study.visual-validation", "visual-validation"],
     ["study.research-execution", "research-execution"],
-  ]) {
+  ] : [])) {
     const path = resolve(localModeSkillsDirectory(), folder, "SKILL.md");
     if (existsSync(path)) studyResources.push(runtimeResource({ kind: "skill", id, title: folder, paths: [path], text: readText(path), source: "pi-own", scope: "platform" }));
   }
@@ -393,21 +399,30 @@ function projectCapabilityResources(cwd: string, projectCapabilities: readonly s
   });
 }
 
-export async function inspectModePackInventory(cwd: string, options: { packageContentHash?: string; includeBundledCode?: boolean; selection?: PortableModePackageSelection; useLatestSharedResources?: boolean; sharedResourcePins?: readonly ResourceDescriptor[] } = {}): Promise<ModePackInventory> {
+export async function inspectModePackInventory(cwd: string, options: { packageContentHash?: string; includeBundledCode?: boolean; selection?: PortableModePackageSelection; useLatestSharedResources?: boolean; sharedResourcePins?: readonly ResourceDescriptor[]; purpose?: "export" } = {}): Promise<ModePackInventory> {
   const resolvedCwd = resolve(cwd);
+  const startupConfig = options.purpose === "export" ? parseStartupConfig("all") : getStartupConfig();
+  if (options.includeBundledCode && options.purpose !== "export") assertModeEnabledAtStartup("coding");
   const agentDir = getAgentDir();
   const diagnostics: ModePackInventoryDiagnostic[] = [];
   const resources: RuntimeModeResource[] = [];
   const resourcesByKey = new Map<string, RuntimeModeResource>();
-  const selectedPackage = options.packageContentHash ? readPortableModePackage(options.packageContentHash) : null;
+  if (options.packageContentHash && options.purpose !== "export") {
+    const metadata = readPortableModePackageManifest(options.packageContentHash);
+    if (metadata) assertStartupModeSelection({ ...metadata.definition, moduleId: metadata.moduleId, packageContentHash: metadata.packageContentHash });
+  }
+  const selectedPackage = options.packageContentHash
+    ? options.purpose === "export" ? readPortableModePackage(options.packageContentHash) : readPortableModePackageManifest(options.packageContentHash)
+    : null;
   const bundledCode = options.includeBundledCode ? bundledCodeModePackage() : null;
   const selectedArchive = selectedPackage ?? (bundledCode && (!options.packageContentHash || bundledCode.packageContentHash === options.packageContentHash) ? bundledCode : null);
   if (options.packageContentHash && !selectedArchive) {
     throw new Error(`Selected portable Mode Pack is unavailable: ${options.packageContentHash}`);
   }
+  if (selectedArchive && options.purpose !== "export") assertModeEnabledAtStartup({ ...selectedArchive.definition, moduleId: selectedArchive.moduleId, packageContentHash: selectedArchive.packageContentHash });
   // A clone of the bundled Code archive owns its stable logical IDs. Do not add
   // a second ambient Code catalog with different paths into this inventory.
-  for (const resource of builtinResources(Boolean(selectedArchive))) pushResource(resources, resourcesByKey, resource);
+  for (const resource of builtinResources(Boolean(selectedArchive), startupConfig)) pushResource(resources, resourcesByKey, resource);
   if (selectedArchive) {
     const archive = selectedArchive;
     const sharedProviders = new Map<string, SharedResourceClaim>();
@@ -456,6 +471,21 @@ export async function inspectModePackInventory(cwd: string, options: { packageCo
       const file = candidateFile;
       const paths = existsSync(file) ? [file] : [];
       const fileIsRegular = paths.length === 1 && statSync(file).isFile();
+      const selected = options.purpose === "export" || !options.selection
+        || options.selection.resources.some((item) => item.kind === entry.kind && item.id === entry.id && item.enabled);
+      const bundledPath = backingEntry.source.type === "bundled" ? backingEntry.source.path : undefined;
+      const declaredFile = bundledPath ? findPortableModeIntegrityFile(backingArchive, bundledPath) : undefined;
+      if (backingEntry.source.type === "bundled" && !declaredFile) throw new Error(`Portable resource is absent from its package manifest: ${entry.id}`);
+      if (selected && declaredFile) {
+        // Merely listing the built-in Code definition must not materialize its
+        // private package. An actual selected/exported package must exist.
+        if (!fileIsRegular && (options.packageContentHash || options.selection || options.purpose === "export")) {
+          throw new Error(`Selected portable resource is missing: ${entry.id}`);
+        }
+        // The manifest is metadata only; verify bytes before using them to
+        // construct the runtime's expected path hashes or prompt text.
+        if (fileIsRegular) verifyStoredPortableFile(file, declaredFile.bytes, declaredFile.contentHash);
+      }
       const component = packageComponents.find((candidate) =>
         entry.kind === "extension" ? candidate.type === "plugin" && candidate.id === entry.id
           : candidate.type === "workflow" ? entry.kind === "prompt" && entry.id === `workflow:${candidate.id}`
@@ -463,8 +493,10 @@ export async function inspectModePackInventory(cwd: string, options: { packageCo
       );
       pushResource(resources, resourcesByKey, {
         kind: entry.kind, id: entry.id, title: entry.id, version: shared?.version ?? component?.version ?? archive.packageContentHash, contentHash: backingEntry.contentHash,
-        paths, pathHashes: Object.fromEntries(paths.map((path) => [normalizePath(path), statSync(path).isFile() ? fileDigest(path) : backingEntry.contentHash])),
-        text: (entry.kind === "skill" || entry.kind === "prompt") && fileIsRegular ? readText(file) : null,
+        // Runtime evidence uses the bare SHA-256 hex produced by fileDigest;
+        // package-manifest hashes include the "sha256:" algorithm prefix.
+        paths, pathHashes: Object.fromEntries(paths.map((path) => [normalizePath(path), declaredFile ? declaredFile.contentHash.slice("sha256:".length) : (fileIsRegular && selected ? fileDigest(path) : backingEntry.contentHash)])),
+        text: selected && (entry.kind === "skill" || entry.kind === "prompt") && fileIsRegular ? readText(file) : null,
         source: `portable:${backingArchive.packageContentHash}`, scope: shared ? "mode-shared" : "mode-private", synthetic: false, available: paths.length === 1,
         delivery: entry.delivery,
       });
@@ -473,10 +505,8 @@ export async function inspectModePackInventory(cwd: string, options: { packageCo
       pushResource(resources, resourcesByKey, resource);
     }
   }
-  // An archive supplies its complete selected resource inventory. Ambient Pi
-  // packages cannot satisfy missing archive entries, and scanning every
-  // globally installed Skill on each packaged-mode switch was the dominant
-  // avoidable cost in this path.
+  // A portable package owns its exact resource selection. Other modes use
+  // the same ambient inventory regardless of the selected startup modules.
   if (!selectedArchive) {
     const projectTrust = getProjectTrustStatus(resolvedCwd, agentDir);
     const settingsManager = SettingsManager.create(resolvedCwd, agentDir, { projectTrusted: projectTrust.trusted });
@@ -484,7 +514,10 @@ export async function inspectModePackInventory(cwd: string, options: { packageCo
     const localSkills = loadSkillsFromDir({ dir: localModeSkillsDirectory(), source: "pi-own-local-skills" });
     for (const diagnostic of localSkills.diagnostics) diagnostics.push({ severity: "warning", source: "pi-own-local-skills", message: diagnostic.message });
     for (const skill of localSkills.skills) {
-      if (resources.some((resource) => resource.paths.some((path) => normalizePath(path) === normalizePath(skill.filePath)))) continue;
+      // Study's required logical IDs may point at the same physical file.
+      // Keep the stable local ID too, so selecting the shared Skill in another
+      // mode does not depend on whether Study was included at startup.
+      if (resources.some((resource) => resource.source === "pi-own-mode-pack" && resource.paths.some((path) => normalizePath(path) === normalizePath(skill.filePath)))) continue;
       pushResource(resources, resourcesByKey, runtimeResource({ kind: "skill", id: `local.skill.${slug(skill.name)}`, title: skill.name, paths: [skill.filePath], source: "pi-own-local-skills", scope: "user", text: readText(skill.filePath) }));
     }
 
@@ -523,7 +556,7 @@ export async function inspectModePackInventory(cwd: string, options: { packageCo
     resourcesByKey,
     diagnostics,
     builtinPacks: {
-      ...(!selectedArchive ? createRuntimeBuiltinModePacks(catalog) : {}),
+      ...(!selectedArchive ? createRuntimeBuiltinModePacks(catalog, (id) => isModeEnabledAtStartup(id, startupConfig)) : {}),
       ...(bundledCode ? { [bundledCode.definition.modePackId]: bundledCode.definition } : {}),
       ...(!selectedArchive && catalog.get("extension", "course-builder") ? {"course-builder": compileModePackDraft({ ...COURSE_BUILDER_DRAFT, components: COURSE_BUILDER_DRAFT.components.filter(component => component.type !== "skill" || !isBuiltinModeSkillDeleted(component.id)) }, catalog)} : {}),
       ...Object.fromEntries((selectedArchive ? [] : STUDY_RESEARCH_DRAFTS).filter((draft) => draft.components.every((component) =>
@@ -651,7 +684,7 @@ export async function buildModePackRuntimePlan(options: {
     ...(options.snapshot.packageContentHash ? { packageContentHash: options.snapshot.packageContentHash } : {}),
     ...(options.snapshot.packageContentHash ? { selection: { resources: options.snapshot.resources.map((resource) => ({ kind: resource.kind, id: resource.id, enabled: resource.enabled })) } } : {}),
     ...(options.snapshot.packageContentHash ? { sharedResourcePins: options.snapshot.resources } : {}),
-    ...(options.snapshot.packageContentHash && !readPortableModePackage(options.snapshot.packageContentHash) ? { includeBundledCode: true } : {}),
+    ...(options.snapshot.packageContentHash && !readPortableModePackageManifest(options.snapshot.packageContentHash) ? { includeBundledCode: true } : {}),
   });
   if (inventory.diagnostics.some((item) => item.severity === "error")) {
     throw new Error(inventory.diagnostics.map((item) => item.message).join("; "));
@@ -677,6 +710,10 @@ function idsFromLoadedPaths(
   for (const value of values) {
     const path = loadedPath(value);
     if (!path || path.startsWith("<")) continue;
+    // Pi 1.0 names its Host-owned MCP extension canonically instead of using
+    // the legacy <inline:pi-native-mcp> path. Exempt only that exact identity;
+    // other loaded plugins still require a selected physical resource.
+    if (syntheticKind === "extension" && path === "builtin:mcp") continue;
     const normalized = normalizePath(path);
     loadedPaths.add(normalized);
     if (![...plan.resourceIdsByPath.keys()].some((root) => normalized === root || normalized.startsWith(`${root}/`))) unexpected.add(`unexpected:${normalized}`);
@@ -710,7 +747,14 @@ function idsFromLoadedPaths(
       if (isDirectory && ![...loadedPaths].some((loaded) => loaded === path || loaded.startsWith(`${path}/`))) return false;
       if (isDirectory) return true;
       try {
-        return fileDigest(path) === plan.resourceHashesByPath.get(path);
+        const hash = plan.resourceHashesByPath.get(path);
+        if (!hash || !/^[a-f0-9]{64}$/u.test(hash)) return false;
+        // A selected package file was already verified while constructing the
+        // plan. Reuse that identity check and only hash again if it changed.
+        const size = statSync(path).size;
+        if (size > MAX_RESOURCE_TEXT_BYTES) return false;
+        verifyStoredPortableFile(path, size, `sha256:${hash}`);
+        return true;
       } catch {
         return false;
       }
@@ -766,17 +810,40 @@ export function applyModePackToolSelection(session: RuntimeSessionLike, plan: Mo
   return active;
 }
 
+/** Project resources are bound separately from the immutable mode snapshot. */
+export function projectSkillEvidenceIds(paths: readonly string[]): string[] {
+  return [...new Set(paths.map((path) => `project-skill:${normalizePath(path)}`))].sort();
+}
+
 export function collectModePackRuntimeEvidence(
   session: RuntimeSessionLike,
   plan: ModePackRuntimePlan,
+  authorizedProjectSkillFiles: readonly string[] = [],
 ): ModePackRuntimeEvidence {
   const loader = session.resourceLoader;
   // Pi 0.87 exposes the effective prompt through AgentSession.systemPrompt;
   // AgentState.systemPrompt is a legacy compatibility field and may be empty.
   const systemPrompt = session.systemPrompt ?? session.agent?.state?.systemPrompt ?? "";
+  const skills = loader.getSkills().skills;
+  const authorized = new Set(authorizedProjectSkillFiles.map(normalizePath));
+  const actualProjectSkills = new Set<string>();
+  const authorizedLoadedPaths = new Set<string>();
+  if (authorized.size) {
+    for (const skill of skills) {
+      const path = loadedPath(skill);
+      if (!path || path.startsWith("<")) continue;
+      const physical = normalizePath(realpathSync(path));
+      if (authorized.has(physical)) {
+        authorizedLoadedPaths.add(normalizePath(path));
+        actualProjectSkills.add(`project-skill:${physical}`);
+      }
+    }
+  }
+  const skillIds = idsFromLoadedPaths(skills, { ...plan, systemPrompt }, "skill")
+    .filter((id) => !id.startsWith("unexpected:") || !authorizedLoadedPaths.has(id.slice("unexpected:".length)));
   return {
     activeTools: [...session.getActiveToolNames()].sort(),
-    loadedSkillIds: idsFromLoadedPaths(loader.getSkills().skills, { ...plan, systemPrompt }, "skill"),
+    loadedSkillIds: [...new Set([...skillIds, ...actualProjectSkills])].sort(),
     loadedPluginIds: idsFromLoadedPaths(loader.getExtensions().extensions, { ...plan, systemPrompt }, "extension"),
     loadedPromptIds: idsFromLoadedPaths(loader.getPrompts().prompts, { ...plan, systemPrompt }, "prompt"),
     loadedThemeIds: idsFromLoadedPaths(loader.getThemes().themes, { ...plan, systemPrompt }, "theme"),

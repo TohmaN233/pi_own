@@ -3,6 +3,8 @@
 Last updated: 2026-08-31
 Reference plan: `docs/PI_LEARNING_HARNESS_DETAILED_PLAN_V001.md`
 
+Current integration update (2026-10-08): Pi Web is synchronized to v0.10.0 with Pi SDK 1.0.4 and Next 16.3.8. The original milestone history below remains unchanged; current merge decisions and runtime boundaries are in [PI_WEB_UPSTREAM_SYNC.zh-CN.md](PI_WEB_UPSTREAM_SYNC.zh-CN.md).
+
 ## Current status
 
 The repository contains a reviewed **Learning Harness foundation and library-level prototype**. It is not yet a complete V1 application.

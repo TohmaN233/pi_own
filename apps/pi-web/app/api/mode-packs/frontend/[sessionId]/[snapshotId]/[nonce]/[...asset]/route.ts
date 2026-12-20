@@ -1,9 +1,10 @@
+import { assertStartupModeSelection } from "@/lib/startup-mode-admission";
 import { NextResponse } from "next/server";
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { getLiveModePackSnapshot } from "@/lib/rpc-manager";
-import { activePortableModePackageForSnapshot, portableModePackageDirectory } from "@/lib/portable-mode-pack-registry";
+import { activePortableModePackageManifestForSnapshot, findPortableModeIntegrityFile, portableModePackageDirectory } from "@/lib/portable-mode-pack-registry";
 
 export const dynamic = "force-dynamic";
 const contentTypes = new Map([
@@ -20,9 +21,11 @@ export async function GET(_request: Request, { params }: { params: Promise<{ ses
     if (!sessionId || !snapshotId || !nonce || asset.length === 0 || asset.some((part) => !part || part === "." || part === ".." || part.includes("\\") || part.includes(":"))) throw new Error("Invalid mode frontend path");
     const snapshot = getLiveModePackSnapshot(sessionId);
     if (!snapshot || snapshot.resourceSnapshotId !== snapshotId || !snapshot.packageContentHash) throw new Error("Mode frontend snapshot is stale");
-    const archive = activePortableModePackageForSnapshot(snapshot);
+    assertStartupModeSelection(snapshot);
+    // Only this frontend asset is served; its exact bytes are checked below.
+    const archive = activePortableModePackageManifestForSnapshot(snapshot);
     if (!archive?.frontend) throw new Error("The active Mode Pack has no frontend");
-    const path = asset.join("/"); const descriptor = archive.frontend.assets.find((item) => item.path === path); const file = archive.files.find((item) => item.path === path);
+    const path = asset.join("/"); const descriptor = archive.frontend.assets.find((item) => item.path === path); const file = findPortableModeIntegrityFile(archive, path);
     if (!descriptor || !file || descriptor.contentHash !== file.contentHash || descriptor.bytes !== file.bytes) throw new Error("Unknown mode frontend asset");
     const headers: Record<string, string> = { "Content-Type": contentType(path), "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Access-Control-Allow-Origin": "null", "Vary": "Origin" };
     if (descriptor.contentEncoding) headers["Content-Encoding"] = descriptor.contentEncoding;

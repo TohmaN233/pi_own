@@ -116,6 +116,7 @@ test("portable optional preferences survive refreshes and ordinary settings pin 
   const fakeNpm = join(root, "optional-preferences-npm.cjs");
   const installations = join(root, "optional-preferences-installs.jsonl");
   const previousNpm = process.env.npm_execpath;
+  const previousOffline = process.env.PI_OFFLINE;
   writeFileSync(fakeNpm, [
     'const fs=require("node:fs"),path=require("node:path");',
     `fs.appendFileSync(${JSON.stringify(installations)}, JSON.stringify(Object.keys(JSON.parse(fs.readFileSync(path.join(process.cwd(),"package.json"),"utf8")).dependencies).sort())+"\\n");`,
@@ -124,7 +125,11 @@ test("portable optional preferences survive refreshes and ordinary settings pin 
     'fs.writeFileSync(path.join(process.cwd(),"package-lock.json"),JSON.stringify({packages}));',
   ].join("\n"));
   process.env.npm_execpath = fakeNpm;
+  // Exercise the explicit legacy online-install opt-in with the local npm fixture.
+  delete process.env.PI_OFFLINE;
   t.after(async () => {
+    if (previousOffline === undefined) delete process.env.PI_OFFLINE;
+    else process.env.PI_OFFLINE = previousOffline;
     if (previousNpm === undefined) delete process.env.npm_execpath;
     else process.env.npm_execpath = previousNpm;
   });

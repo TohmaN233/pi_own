@@ -33,7 +33,7 @@ test("recorded correction reaches the converted writer's changeRequest Root inpu
   assert.equal(inputs.changeRequest,record.task,"the teacher's recorded request is propagated byte-for-byte, without a model paraphrase");
   assert.equal(inputs.kind,"deck"); assert.equal(inputs.format,"tex"); assert.equal(inputs.documentKind,"beamer");
   assert.equal(inputs.commitRequestId,record.commitRequestId); assert.equal(inputs.compileRequestId,record.compileRequestId);
-  const {changeRequest,...missingRequest}=inputs;
+  const missingRequest={...inputs}; delete missingRequest.changeRequest;
   assert.throws(()=>validateData(missingRequest,schema),{code:"DATA_INVALID",message:"$: required property is missing: changeRequest"});
   const bundle=courseWorkflowTaskInputs({...record,workflowId:undefined});
   assert.equal(bundle.task,record.task); assert.equal(bundle.kind,"bundle");
@@ -61,7 +61,7 @@ test("legacy new-lesson routing stays bundle; revision selection requires its ex
 test("static capabilities need no task; stable admission cancels the exact domain across registry lookups", async () => {
   const sid = "offline-registry-teacher", registry = courseWorkflowRegistry(sid);
   assert.equal(courseWorkflowRegistry(sid), registry);
-  assert.equal(Object.keys(registry).length, 4);
+  assert.deepEqual(Object.keys(registry).sort(), ["course_artifact_commit", "course_artifact_compile", "course_artifact_review", "course_task_context", "course_task_route"]);
   for (const tool of Object.values(registry)) {
     assert.deepEqual(tool.identity, tool.contract.identity);
     assert.equal(tool.attestation.qualified, true);
@@ -81,6 +81,14 @@ test("static capabilities need no task; stable admission cancels the exact domai
     await registry.course_artifact_commit.execute({input:{taskId:"offline-a"},context});
     await courseWorkflowRegistry(sid).course_artifact_commit.cancel({context});
     assert.deepEqual(calls,[ ["execute","a","course_artifact_commit"], ["cancel","a","course_artifact_commit"] ]);
+    const previousScope = globalThis.__piCourseWorkflowScopes.get(sid);
+    previousScope.registry = {...registry, course_task_context:{...registry.course_task_context, identity:{...registry.course_task_context.identity,sha256:"0".repeat(64)}}};
+    const refreshed = courseWorkflowRegistry(sid), newScope = globalThis.__piCourseWorkflowScopes.get(sid);
+    assert.notEqual(refreshed, previousScope.registry);
+    assert.equal(newScope.admitted, previousScope.admitted);
+    assert.equal(newScope.knownRuns, previousScope.knownRuns);
+    await refreshed.course_artifact_commit.cancel({context});
+    assert.deepEqual(calls.pop(), ["cancel","a","course_artifact_commit"]);
     assert.throws(() => registry.course_artifact_commit.execute({input:{taskId:"offline-b"},context}), /different task/);
     assert.throws(() => registry.course_artifact_commit.execute({input:{taskId:"offline-foreign"},context:{...context,attempt_id:"two"}}), /original Pi conversation/);
     const neverAdmitted = await registry.course_artifact_compile.cancel({context:{...context,node_id:"compile",attempt_id:"two"}});
@@ -144,7 +152,11 @@ test("Course extension registers exact-session Promise bus control and clears it
   createCourseBuilderExtension(()=>host,()=>{}, {registry:()=>({}),restore:async()=>{},registerControl:(sid,callback)=>{assert.equal(sid,"offline-teacher");control=callback;return()=>released++;}})(pi);
   const ctx={cwd:"fixture",sessionManager:{getSessionId:()=>"offline-teacher",getBranch:()=>[]}};
   await hooks.get("session_start")({},ctx);
-  bus.on("pi-caw:host-command", request => {assert.equal(request.session_id,"offline-teacher");request.operation === "list" ? request.resolve(["ready"]) : request.reject(new Error("fixture refusal"));});
+  bus.on("pi-caw:host-command", request => {
+    assert.equal(request.session_id,"offline-teacher");
+    if (request.operation === "list") request.resolve(["ready"]);
+    else request.reject(new Error("fixture refusal"));
+  });
   assert.deepEqual(await control("list",{}),["ready"]);
   await assert.rejects(control("cancel",{run_id:"fixture"}),/fixture refusal/);
   hooks.get("session_shutdown")(); assert.equal(released,1);
@@ -211,6 +223,9 @@ test("Master keeps four original Root inputs and admits only the private recorde
  const args={workflow_id:"course-production",revision_hash:"exact-revision",run_id:"master-run",workspace:record.taskDirectory,access:"bounded_write",allowed_paths:["."],inputs};
  try {
   await assertCourseProductionRunScope(record.sessionId,args);
+  record.kind='deck';record.qualityReviewer={provider:'fixture',id:'reviewer',thinkingLevel:'high',modelSha256:'a'.repeat(64)};
+  await assert.rejects(assertCourseProductionRunScope(record.sessionId,args),/PAGE_REPAIR_WORKFLOW_UNSAFE/);
+  delete record.kind;delete record.qualityReviewer;
   for(const patch of [{run_id:"invented"},{revision_hash:"other"},{inputs:{...inputs,task:"Invented teacher request"}},{inputs:{...inputs,kind:"deck"}},{workspace:resolve("other-workspace")},{allowed_paths:[".."]}])await assert.rejects(assertCourseProductionRunScope(record.sessionId,{...args,...patch}),/private Host intent/);
   await assert.rejects(assertCourseProductionRunScope("other-session",args),/unavailable/);
   record.startState="confirmed";await assert.rejects(assertCourseProductionRunScope(record.sessionId,args),/new Run intent/);

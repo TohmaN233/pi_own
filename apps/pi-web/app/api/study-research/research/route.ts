@@ -1,3 +1,4 @@
+import { startupRouteRefusal } from "@/lib/startup-route-admission";
 import type { ResearchPlanInput } from "../../../../../../packages/study-research-host/src/index.ts";
 import { isApiRequestAllowed } from "@/lib/request-security";
 import { isStudyBrowserMutation } from "@/lib/study-user-action";
@@ -89,6 +90,8 @@ function shared(body: Record<string, unknown>) {
 }
 
 export async function GET(request: Request) {
+  const startupRefusal = startupRouteRefusal("/api/study-research"); if (startupRefusal) return startupRefusal;
+
 	if (!isApiRequestAllowed(request)) return Response.json({ error: "Untrusted request" }, { status: 403 });
 	try {
 		return Response.json(await researchExecutionState(studyText(new URL(request.url).searchParams.get("sessionId"), "sessionId")), {
@@ -101,6 +104,8 @@ export async function GET(request: Request) {
 
 /** This route is only for browser user actions. Pi tools do not receive this approval or execution surface. */
 export async function POST(request: Request) {
+  const startupRefusal = startupRouteRefusal("/api/study-research"); if (startupRefusal) return startupRefusal;
+
 	if (!isStudyBrowserMutation(request)) return Response.json({ error: "An explicit same-origin browser action is required" }, { status: 403 });
 	try {
 		const body = await readStudyRequest(request);

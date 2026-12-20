@@ -1,3 +1,4 @@
+import { startupRouteRefusal } from "@/lib/startup-route-admission";
 import { isApiRequestAllowed } from "@/lib/request-security";
 import { readStudyRequest, studyApiError, studyInteger, studyText } from "@/lib/study-api-request";
 import {
@@ -13,6 +14,8 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 export async function GET(request: Request) {
+  const startupRefusal = startupRouteRefusal("/api/study-research"); if (startupRefusal) return startupRefusal;
+
 	if (!isApiRequestAllowed(request)) return Response.json({ error: "Untrusted request" }, { status: 403 });
 	try {
 		const query = new URL(request.url).searchParams;
@@ -40,6 +43,8 @@ export async function GET(request: Request) {
 
 /** Only a same-origin browser event may issue a request, confirm writeback, or recover a source. */
 export async function POST(request: Request) {
+  const startupRefusal = startupRouteRefusal("/api/study-research"); if (startupRefusal) return startupRefusal;
+
 	if (!isStudyBrowserMutation(request)) return Response.json({ error: "Untrusted browser mutation" }, { status: 403 });
 	try {
 		const body = await readStudyRequest(request);

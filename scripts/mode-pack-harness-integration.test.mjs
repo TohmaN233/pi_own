@@ -42,8 +42,8 @@ function customDraft() {
 		components: [
 			{ type: "plugin", id: "learning-harness", required: true, enabled: true },
 			{ type: "workflow", id: "teach-back", required: true, enabled: true },
-			{ type: "skill", id: "education.feynman-teach-back", required: true, enabled: true },
-			{ type: "skill", id: "education.learning-to-learn", required: false, enabled: true },
+			{ type: "skill", id: "shared.personal-skill-builder", required: true, enabled: true },
+			
 		],
 		systemPrompt: "Make me explain each statistical assumption before accepting the result.",
 		instructions: ["Use examples from the bound course before inventing a new one."],
@@ -66,7 +66,7 @@ test("LearningHarness activates and recovers a custom course-bound Mode Pack", a
 		courseVersionId: course.courseVersionId,
 		createdAt: "2026-08-31T13:00:00.000Z",
 	});
-	assert.ok(opened.snapshot.resources.some((item) => item.kind === "skill" && item.id === "education.lesson-blueprint"));
+	assert.ok(opened.snapshot.resources.some((item) => item.kind === "prompt" && item.id === "workflow:tutor"));
 
 	const availability = harness.availableProfiles(opened.sessionId);
 	assert.equal(availability.find((item) => item.profileId === "teach-back")?.selectable, true);

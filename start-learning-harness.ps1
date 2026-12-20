@@ -2,7 +2,8 @@
 param(
 	[switch] $CheckOnly,
 	[switch] $NoOpen,
-	[switch] $Demo
+	[switch] $Demo,
+	[string[]] $Modules
 )
 
 $ErrorActionPreference = "Stop"
@@ -11,6 +12,7 @@ $repositoryRoot = $PSScriptRoot
 $piWebDirectory = Join-Path $repositoryRoot "apps\pi-web"
 $baseUrl = "http://127.0.0.1:30141"
 $minimumNodeVersion = [Version]"22.19.0"
+. (Join-Path $repositoryRoot "scripts\startup-mode-switch.ps1")
 
 function Test-LocalPortOpen {
 	$client = [System.Net.Sockets.TcpClient]::new()
@@ -28,16 +30,57 @@ function Test-LocalPortOpen {
 	}
 }
 
-function Test-HealthyHarness {
+function Get-HealthyHarnessStatus {
 	try {
-		$response = Invoke-WebRequest -Uri "$baseUrl/api/harness/status" -UseBasicParsing -TimeoutSec 10
+		$response = Invoke-WebRequest -Uri "$baseUrl/api/bootstrap" -UseBasicParsing -TimeoutSec 10
 		if ($response.StatusCode -ne 200) {
-			return $false
+			return $null
 		}
-		return ($response.Content | ConvertFrom-Json).ready -eq $true
+		$status = $response.Content | ConvertFrom-Json
+        if ($status.ready -ne $true -or -not $status.startup.fingerprint) { return $null }
+        return $status
 	} catch {
-		return $false
+		return $null
 	}
+}
+
+function Get-OwnedHarnessProcess {
+    $listeners = @(Get-NetTCPConnection -LocalPort 30141 -State Listen -ErrorAction Stop | Where-Object { $_.LocalAddress -eq '127.0.0.1' })
+    if ($listeners.Count -ne 1) { throw 'Cannot identify the unique local Pi Host listener.' }
+    $server = Get-CimInstance Win32_Process -Filter "ProcessId=$($listeners[0].OwningProcess)"
+    if (-not $server -or $server.Name -ne 'node.exe' -or -not $server.CommandLine) { throw 'Cannot identify the Pi Host server process.' }
+    $serverEntry = Join-Path $piWebDirectory 'node_modules\next\dist\server\lib\start-server.js'
+    if ($server.CommandLine.IndexOf($serverEntry, [StringComparison]::OrdinalIgnoreCase) -lt 0) { throw 'Port 30141 belongs to a different application or installation.' }
+    $parent = Get-CimInstance Win32_Process -Filter "ProcessId=$($server.ParentProcessId)"
+    if (-not $parent -or $parent.Name -ne 'node.exe' -or -not $parent.CommandLine -or
+        $parent.CommandLine.IndexOf($piWebDirectory, [StringComparison]::OrdinalIgnoreCase) -lt 0 -or
+        $parent.CommandLine -notmatch 'next[\\/]+dist[\\/]+bin[\\/]+next') {
+        throw 'Cannot prove the Pi Host supervisor belongs to this installation.'
+    }
+    return @{ serverPid = $server.ProcessId; parentPid = $parent.ProcessId }
+}
+
+function Switch-IdleHarnessStartup {
+    Write-Host "Switching the idle Pi Host to the selected startup modules..."
+    Invoke-SafeStartupModeSwitch -GetOwnedHost { Get-OwnedHarnessProcess } -PrepareHost {
+        try {
+            Invoke-RestMethod -Uri "$baseUrl/api/agent/prepare-host-upgrade" -Method Post -ContentType 'application/json' -Body '{"confirm":true}' -TimeoutSec 30
+        } catch {
+            $reason = $_.ErrorDetails.Message
+            if (-not $reason) { $reason = $_.Exception.Message }
+            throw "Pi Host refused the mode switch; active work or shutdown failure must be resolved first: $reason"
+        }
+    } -SignalHost { param($processId)
+        & $nodeCommand.Source -e "process.kill(Number(process.argv[1]), 'SIGTERM')" ([string]$processId)
+        if ($LASTEXITCODE -ne 0) { throw "Failed to signal the drained Pi Host supervisor (exit $LASTEXITCODE)." }
+    } -PortOpen { Test-LocalPortOpen } -Delay { Start-Sleep -Milliseconds 250 }
+}
+
+function Save-StartupSelection {
+    if ($rememberSelection) {
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $selectionPath) | Out-Null
+        @{ modules = $startupConfig.modules } | ConvertTo-Json | Set-Content -LiteralPath $selectionPath -Encoding utf8
+    }
 }
 
 function Get-ExistingDemoSeed {
@@ -108,8 +151,35 @@ if ($nodeVersion -lt $minimumNodeVersion) {
 	throw "Node.js $minimumNodeVersion or newer is required; found $nodeVersionText."
 }
 
+$selectionPath = Join-Path $repositoryRoot ".learning-harness-data\startup-modules.json"
+$educationModules = "general,course-builder,study-research"
+$rawModules = if ($Modules) { $Modules -join "," } elseif ($env:PI_ENABLED_MODE_MODULES) { $env:PI_ENABLED_MODE_MODULES } elseif (Test-Path -LiteralPath $selectionPath -PathType Leaf) { (Get-Content -LiteralPath $selectionPath -Raw | ConvertFrom-Json).modules -join "," } else { $educationModules }
+$rememberSelection = $false
+if (-not $Modules -and -not $env:PI_ENABLED_MODE_MODULES -and -not $CheckOnly -and [Environment]::UserInteractive -and -not [Console]::IsInputRedirected) {
+    Write-Host "1=General  2=Course Builder  3=General + Course Builder + Study & Research  4=Study & Research"
+    $answer = Read-Host "Modules [$rawModules]"
+    if ($answer.Trim()) { $rawModules = switch ($answer.Trim()) { "1" { "general" } "2" { "course-builder" } "3" { $educationModules } "4" { "study-research" } default { $answer.Trim() } } }
+    $rememberSelection = $true
+}
+$configOutput = & $nodeCommand.Source --experimental-strip-types (Join-Path $repositoryRoot "scripts\startup-config.mjs") $rawModules
+if ($LASTEXITCODE -ne 0) { throw "Invalid startup module selection (exit $LASTEXITCODE)." }
+$startupConfig = $configOutput | ConvertFrom-Json
+$env:PI_ENABLED_MODE_MODULES = $startupConfig.modules -join ","
+if ($Demo -and -not $startupConfig.capabilities.learningHarness) { throw "Demo requires study-research in startup modules." }
+Write-Host "Startup modules: $env:PI_ENABLED_MODE_MODULES ($($startupConfig.fingerprint))"
+
 if (Test-LocalPortOpen) {
-	if (Test-HealthyHarness) {
+	$runningStatus = Get-HealthyHarnessStatus
+	if (-not $runningStatus) {
+		throw "Port 30141 is already occupied by a service that is not a healthy Learning Harness. Stop that service before starting Pi Web."
+	}
+	if ($runningStatus.startup.fingerprint -ne $startupConfig.fingerprint) {
+        if ($CheckOnly) {
+            throw "STARTUP_CONFIG_MISMATCH: port 30141 runs modules [$($runningStatus.startup.modules -join ',')], requested [$($startupConfig.modules -join ',')]."
+        }
+        Switch-IdleHarnessStartup
+	} else {
+        Save-StartupSelection
 		Write-Host "A healthy Learning Harness is already running at $baseUrl."
 		$healthyHarnessAlreadyRunning = $true
 		if ($Demo) {
@@ -139,8 +209,6 @@ if (Test-LocalPortOpen) {
 			}
 			return
 		}
-	} else {
-		throw "Port 30141 is already occupied by a service that is not a healthy Learning Harness. Stop that service before starting Pi Web."
 	}
 }
 
@@ -171,7 +239,7 @@ function Ensure-LockedDependencies([string] $directory, [string[]] $requiredEntr
 Ensure-LockedDependencies $repositoryRoot @("node_modules\esbuild\package.json", "node_modules\jiti\package.json")
 Ensure-LockedDependencies $piWebDirectory @("node_modules\next\dist\bin\next", "node_modules\@earendil-works\pi-coding-agent\package.json")
 
-$pdfToTextPath = Resolve-PdfToTextPath
+$pdfToTextPath = if ($startupConfig.capabilities.courseWorkspace -or $startupConfig.capabilities.studyWorkspace) { Resolve-PdfToTextPath } else { $null }
 $requestedHarnessDataDirectory = if ($env:PI_LEARNING_HARNESS_DIR) {
 	$env:PI_LEARNING_HARNESS_DIR
 } else {
@@ -187,9 +255,9 @@ $requestedPiAgentDirectory = if ($env:PI_CODING_AGENT_DIR) {
 }
 New-Item -ItemType Directory -Force -Path $requestedPiAgentDirectory | Out-Null
 $env:PI_CODING_AGENT_DIR = (Resolve-Path -LiteralPath $requestedPiAgentDirectory).Path
-$env:PI_PDFTOTEXT_PATH = $pdfToTextPath
+if ($pdfToTextPath) { $env:PI_PDFTOTEXT_PATH = $pdfToTextPath }
 Write-Host "Node.js: $nodeVersionText"
-Write-Host "PDF extractor: $pdfToTextPath"
+if ($pdfToTextPath) { Write-Host "PDF extractor: $pdfToTextPath" }
 Write-Host "Harness data directory: $harnessDataDirectory"
 Write-Host "Pi agent directory: $env:PI_CODING_AGENT_DIR"
 
@@ -221,15 +289,16 @@ if ($healthyHarnessAlreadyRunning) {
 	return
 }
 
+Save-StartupSelection
 Write-Host "Starting Pi Web at $baseUrl ..."
 $browserHelper = $null
 if (-not $NoOpen) {
-	$browserHelper = Start-Job -ArgumentList $baseUrl, $launchUrl -ScriptBlock {
-		param([string] $healthUrl, [string] $openUrl)
+	$browserHelper = Start-Job -ArgumentList $baseUrl, $launchUrl, $startupConfig.fingerprint -ScriptBlock {
+		param([string] $healthUrl, [string] $openUrl, [string] $expectedFingerprint)
 		while ($true) {
 			try {
-				$response = Invoke-WebRequest -Uri "$healthUrl/api/harness/status" -UseBasicParsing -TimeoutSec 3
-				if ($response.StatusCode -eq 200 -and ($response.Content | ConvertFrom-Json).ready -eq $true) {
+				$response = Invoke-WebRequest -Uri "$healthUrl/api/bootstrap" -UseBasicParsing -TimeoutSec 3
+				if ($response.StatusCode -eq 200 -and ($response.Content | ConvertFrom-Json).ready -eq $true -and ($response.Content | ConvertFrom-Json).startup.fingerprint -eq $expectedFingerprint) {
 					Start-Process $openUrl
 					return
 				}
@@ -242,12 +311,15 @@ if (-not $NoOpen) {
 }
 
 Push-Location $piWebDirectory
+$previousLauncherPid = $env:PI_WEB_LAUNCHER_PID
+if (-not $previousLauncherPid) { $env:PI_WEB_LAUNCHER_PID = [string]$PID }
 try {
 	& $npmCommand.Source run dev
 	if ($LASTEXITCODE -ne 0) {
 		throw "Pi Web exited with code $LASTEXITCODE."
 	}
 } finally {
+	$env:PI_WEB_LAUNCHER_PID = $previousLauncherPid
 	Pop-Location
 	if ($browserHelper) {
 		if ($browserHelper.State -eq "Running") {

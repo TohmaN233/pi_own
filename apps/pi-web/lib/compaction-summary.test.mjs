@@ -20,6 +20,12 @@ Keep the important user intent.
   assert.deepEqual(parsed.modifiedFiles, ["/tmp/changed.ts"]);
 });
 
+test("a legacy checkpoint and its observation checkpoint do not duplicate file rows", () => {
+  const parsed = parseCompactionSummary(`## Goal\nKeep working.\n\n<read-files>\nG:/project/input.ts\n</read-files>\n\n<modified-files>\nG:/project/output.ts\n</modified-files>\n\n<read-files>\nG:/project/input.ts\nG:/project/other.ts\n</read-files>\n\n<modified-files>\nG:/project/output.ts\n</modified-files>`);
+  assert.deepEqual(parsed.readFiles, ["G:/project/input.ts", "G:/project/other.ts"]);
+  assert.deepEqual(parsed.modifiedFiles, ["G:/project/output.ts"]);
+});
+
 test("leaves normal summaries unchanged", () => {
   const summary = "## Goal\nNo file metadata here.";
 

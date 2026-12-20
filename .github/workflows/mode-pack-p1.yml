@@ -9,6 +9,7 @@ on:
       - "packages/profile-resource-host/**"
       - "apps/pi-web/**"
       - "scripts/mode-pack-*.test.mjs"
+      - "scripts/fixtures/ohmygame-integration/**"
       - "docs/MODE_PACKS.md"
       - ".github/workflows/mode-pack-p1.yml"
   push:
@@ -19,6 +20,7 @@ on:
       - "packages/profile-resource-host/**"
       - "apps/pi-web/**"
       - "scripts/mode-pack-*.test.mjs"
+      - "scripts/fixtures/ohmygame-integration/**"
       - "docs/MODE_PACKS.md"
       - ".github/workflows/mode-pack-p1.yml"
 
@@ -74,6 +76,16 @@ jobs:
       - name: Lint Pi Web
         if: ${{ !cancelled() && steps.web_install.outcome == 'success' }}
         run: npm run lint --prefix apps/pi-web
+
+      - name: Install R and XeLaTeX for real document tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            r-base-core r-cran-knitr r-cran-jsonlite r-cran-digest r-cran-rmarkdown pandoc \
+            texlive-xetex texlive-latex-recommended texlive-latex-extra texlive-pictures texlive-fonts-recommended lmodern poppler-utils
+
+      - name: Prepare pinned compatibility test sources
+        run: bash scripts/fixtures/ohmygame-integration/prepare.sh
 
       - name: Run complete Pi Web test suite
         if: ${{ !cancelled() && steps.web_install.outcome == 'success' }}

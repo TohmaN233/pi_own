@@ -1,3 +1,4 @@
+import { startupRouteRefusal } from "@/lib/startup-route-admission";
 import { isStudyBrowserMutation } from "@/lib/study-user-action";
 import { readStudyRequest, studyApiError, studyInteger, studyText } from "@/lib/study-api-request";
 import { saveStudyVisualization } from "@/lib/study-visual-editor-service";
@@ -6,6 +7,8 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 export async function POST(request: Request) {
+  const startupRefusal = startupRouteRefusal("/api/study-research"); if (startupRefusal) return startupRefusal;
+
   if (!isStudyBrowserMutation(request)) return Response.json({ error: "需要同一页面的保存操作。" }, { status: 403 });
   try {
     const value = await readStudyRequest(request);

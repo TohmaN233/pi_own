@@ -19,20 +19,28 @@ jobs:
         with:
           node-version: 22.20.0
           cache: npm
-      - name: Install real compiler
-        run: sudo apt-get update && sudo apt-get install -y texlive-xetex texlive-latex-recommended texlive-pictures poppler-utils
+      - name: Install R and XeLaTeX for real document tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            r-base-core r-cran-knitr r-cran-jsonlite r-cran-digest r-cran-rmarkdown pandoc \
+            texlive-xetex texlive-latex-recommended texlive-latex-extra texlive-pictures texlive-fonts-recommended lmodern poppler-utils
       - name: Install pinned root dependencies
         run: npm ci --ignore-scripts
       - name: Install pinned Pi Web dependencies
         run: npm ci --prefix apps/pi-web --ignore-scripts
       - name: Prepare portable runtime assets before product tests
         run: npm run prepare:runtime --prefix apps/pi-web
+      - name: Render a PDF from the isolated portable package
+        run: node --test scripts/portable-module-runtime.test.mjs
       - name: Actual product regression including real XeLaTeX
         env:
           PI_TEST_XELATEX: "1"
         run: node --experimental-strip-types --test scripts/course-builder*.test.mjs
       - name: Build pinned repository model data and packages
-        run: npm run build
+        run: |
+          cp -R third_party/pi-model-data packages/ai/src/providers/data
+          npm run build:offline
       - name: Repository type and formatting checks
         run: npm run check && git diff --exit-code
       - name: Runtime plugin and importer tests
@@ -41,6 +49,8 @@ jobs:
         run: apps/pi-web/node_modules/.bin/tsc --noEmit -p apps/pi-web/tsconfig.json
       - name: Pi Web lint
         run: npm run lint --prefix apps/pi-web
+      - name: Prepare pinned compatibility test sources
+        run: bash scripts/fixtures/ohmygame-integration/prepare.sh
       - name: Full Pi Web regression suite
         run: npm test --prefix apps/pi-web
       - name: Build actual Course Builder route

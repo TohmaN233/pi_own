@@ -45,7 +45,7 @@ test("durable reading uses native Pi reports, commits all source checkpoints, re
     const fixed = { version: 1, projectId: "p", parentSessionId: "parent", purpose: "reading", instruction: "Read these complete chunks", evidence,
       artifact: "", provider: model.provider, modelId: model.id, thinkingLevel: "off" };
     const result = queue.enqueueLearning({ scope: scope(), dispatchKey: key, intentHash: contentHash({ key, fixed }), kind: "reading",
-      evidence: evidence.map(({ text, ...citation }) => citation), context: { agentSessionId: allocation.sessionId, sessionFile: allocation.sessionFile },
+      evidence: evidence.map(({ text, ...citation }) => { void text; return citation; }), context: { agentSessionId: allocation.sessionId, sessionFile: allocation.sessionFile },
       manifest: { codeHash: contentHash(fixed.instruction), parameterHash: contentHash({ provider: fixed.provider, modelId: fixed.modelId, thinkingLevel: fixed.thinkingLevel }),
         inputHashes: Object.fromEntries(chunks.map((chunk) => [chunk.chunkId, chunk.textHash])), environmentHash: contentHash("faux") },
       admission: { purpose: "Read source-grounded fragments", language: "none", maxWallSeconds: 30, maxMemoryMiB: 128 } }, (taskId) => {

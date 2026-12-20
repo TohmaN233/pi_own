@@ -12,6 +12,8 @@ const { LearningHarness } = await jiti.import("../../../packages/learning-harnes
 const { PdftotextExtractor } = await jiti.import("../../../packages/course-host/src/index.ts");
 
 test("user-supplied lecture archive imports as a searchable durable course", { skip: !fixturePath }, async (t) => {
+  const expectedTitle = process.env.LEARNING_HARNESS_LECTURE_TITLE?.trim();
+  assert.ok(expectedTitle, "Set LEARNING_HARNESS_LECTURE_TITLE to a heading in the supplied archive.");
   const root = mkdtempSync(join(tmpdir(), "pi-learning-lecture-fixture-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const materials = await expandCourseUploads([
@@ -26,6 +28,6 @@ test("user-supplied lecture archive imports as a searchable durable course", { s
   });
   assert.equal(version.materials.length, 9);
   assert.ok(version.spans.length > 100);
-  assert.ok(version.materials.some((material) => /Computational Methods for Inference/i.test(material.normalizedText)));
+  assert.ok(version.materials.some((material) => material.normalizedText.toLowerCase().includes(expectedTitle.toLowerCase())));
   harness.close();
 });

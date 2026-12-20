@@ -15,6 +15,6 @@ Python uses a project environment. R uses the existing library. Missing R packag
 
 Retain input/code/environment versions and both positive and negative results. At resource bounds, use supported checkpoints then stop; do not silently increase limits. Distinguish restartable checkpoints from saved logs or partial output. Background processes remain ordinary-user processes, independent of the chat or browser lifecycle.
 
-Key new proofs, important derivations and conclusions intended for a manuscript need independent review in a fresh context tied to that exact version. Model agreement is not proof. Record disagreements and unknowns. User confirmation turns an analysis draft into a formal conclusion.
+Key new proofs, important derivations and conclusions intended for a manuscript need independent review in a fresh context tied to that exact version. Delegate that saved version to a fresh read-only reviewer. Independent claims may be reviewed in parallel within the approved resource limits. Model agreement is not proof. Record disagreements and unknowns. User confirmation turns an analysis draft into a formal conclusion.
 
 After results arrive, create an optional learning explanation of the actual experiment, assumptions, output and limitations within Research. Do not interrupt, switch phase or quiz the user. Modify a manuscript only when explicitly requested: present colored candidate changes, wait for acceptance, then write normal-color content while retaining recovery and rejecting source conflicts.

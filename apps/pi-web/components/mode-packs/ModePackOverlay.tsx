@@ -16,17 +16,19 @@ import { subscribeSessionConfiguration } from "@/lib/session-configuration-event
 import { studyModePhase } from "@/lib/study-mode-phase";
 import { ModePackFrontend } from "./ModePackFrontend";
 import { projectAction } from "@/lib/project-workspaces-client";
+import { courseWorkspaceHref } from "@/lib/course-workspace-link";
 
 export type ModePackStatusKind = ModePackStatusResponse["kind"] | null;
 
-export function ModePackOverlay({ onStatusKind }: { onStatusKind?: (kind: ModePackStatusKind) => void }) {
+export function ModePackOverlay({ onStatusKind, courseWorkspace = false }: { onStatusKind?: (kind: ModePackStatusKind) => void; courseWorkspace?: boolean }) {
   const searchParams = useSearchParams();
   const sessionId = searchParams.get("session") ?? "";
-  return <SessionModePackOverlay key={sessionId} sessionId={sessionId} onStatusKind={onStatusKind} />;
+  return <SessionModePackOverlay key={sessionId} sessionId={sessionId} onStatusKind={onStatusKind} courseWorkspace={courseWorkspace} />;
 }
 
-export function SessionModePackOverlay({ sessionId, onStatusKind }: {
+export function SessionModePackOverlay({ sessionId, onStatusKind, courseWorkspace = false }: {
   sessionId: string;
+  courseWorkspace?: boolean;
   onStatusKind?: (kind: ModePackStatusKind) => void;
 }) {
   const router = useRouter();
@@ -175,11 +177,12 @@ export function SessionModePackOverlay({ sessionId, onStatusKind }: {
 
   if (!sessionId || !status || status.sessionId !== sessionId) return <div className={styles.overlay}>
     <a className={styles.link} href="/projects">项目与对话</a>
-    <a className={styles.workspaceLink} href="/course-builder">备课 · 继续已有课程</a>
     {error && <><span className={styles.warning} role="alert">{error}</span><button className={styles.link} type="button" onClick={() => void refresh()}>重试加载模式</button></>}
   </div>;
   if (status.kind !== "generic") return null;
   const canSwitch = !status.busy && !busy;
+  const activeMode = status.packs.find((pack) => pack.modePackId === status.currentModePackId);
+  const packagedWorkspace = status.frontend?.presentation === "workspace";
   return (
     <div className={styles.overlay} aria-label="Active Mode Pack">
       <strong className={styles.brand}>Pi Own</strong>
@@ -209,19 +212,19 @@ export function SessionModePackOverlay({ sessionId, onStatusKind }: {
         ))}
       </select>
       {switchingTo && <span className={styles.progress} role="status" title="首次加载新版本可能需要安装组件；完成后会显示已生效的模式。">正在切换到 {switchingTo}…</span>}
-      <button className={styles.link} type="button" disabled={busy || !status.currentModePackId} onClick={() => void createInCurrentMode()}>新建此模式对话</button>
-      <input ref={importInput} type="file" accept=".tar,.json,application/json,application/vnd.pi-own.mode-pack+tar" hidden onChange={(event) => { const file = event.currentTarget.files?.[0]; event.currentTarget.value = ""; if (file) void importWorkModule(file); }} />
-      <button className={styles.link} type="button" disabled={busy} onClick={() => importInput.current?.click()}>导入工作模块</button>
-      <a className={styles.link} href={`/mode-packs?sessionId=${encodeURIComponent(sessionId)}`}>Customize</a>
-      {status.frontend?.presentation !== "workspace" && studyModePhase(status.currentModePackId ?? "") && <a className={`${styles.link} ${styles.workspaceLink}`} href={`/study?sessionId=${encodeURIComponent(sessionId)}`}>打开学习与研究工作区</a>}
-      {status.frontend?.presentation !== "workspace" && <a
+      {!packagedWorkspace && studyModePhase(status.currentModePackId ?? "") && <a className={`${styles.link} ${styles.workspaceLink}`} href={`/study?sessionId=${encodeURIComponent(sessionId)}`}>打开学习与研究工作区</a>}
+      {!packagedWorkspace && courseWorkspace && status.currentModePackId === "course-builder" && <a
         className={`${styles.link} ${styles.workspaceLink}`}
-        href={`/course-builder?sessionId=${encodeURIComponent(sessionId)}`}
-        aria-label="打开备课工作区"
+        href={courseWorkspaceHref(sessionId)}
         title={status.live ? "打开教师备课工作区" : "恢复当前会话并打开教师备课工作区"}
       >
         打开备课工作区
       </a>}
+      <ModePackFrontend sessionId={sessionId} packageContentHash={status.packageContentHash} snapshotId={status.currentSnapshotId} entry={status.frontend?.entry ?? status.frontendEntry} runtimeId={status.runtimeId} presentation={status.frontend?.presentation} launch={status.frontend?.launch} projectCapabilities={status.projectCapabilities} workspaceTitle={activeMode?.title} />
+      <button className={styles.link} type="button" disabled={busy || !status.currentModePackId} onClick={() => void createInCurrentMode()}>新建此模式对话</button>
+      <input ref={importInput} type="file" accept=".tar,.json,application/json,application/vnd.pi-own.mode-pack+tar" hidden onChange={(event) => { const file = event.currentTarget.files?.[0]; event.currentTarget.value = ""; if (file) void importWorkModule(file); }} />
+      <button className={styles.link} type="button" disabled={busy} onClick={() => importInput.current?.click()}>导入工作模块</button>
+      <a className={styles.link} href={`/mode-packs?sessionId=${encodeURIComponent(sessionId)}`}>Customize</a>
       {(error || status.diagnostic) && (
         <span className={styles.warning} role="alert" title={error ?? status.diagnostic ?? undefined}>
           {error ?? status.diagnostic}
@@ -229,7 +232,6 @@ export function SessionModePackOverlay({ sessionId, onStatusKind }: {
       )}
       {pendingAgentPrompt && <button className={styles.link} type="button" disabled={busy} onClick={() => void sendConflictToPi()}>交给 Pi agent 处理</button>}
       {selectable.length === 0 && <span className={styles.warning}>No selectable Mode Packs</span>}
-      <ModePackFrontend sessionId={sessionId} packageContentHash={status.packageContentHash} snapshotId={status.currentSnapshotId} entry={status.frontend?.entry ?? status.frontendEntry} runtimeId={status.runtimeId} presentation={status.frontend?.presentation} projectCapabilities={status.projectCapabilities} />
     </div>
   );
 }

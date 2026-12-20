@@ -1,8 +1,11 @@
+import { startupRouteRefusal } from "@/lib/startup-route-admission";
 import { getLearningHarness } from "@/lib/harness-server";
 import { harnessHttpStatus, logHarnessOperationalError } from "@/lib/harness-http";
 import { practiceError, practiceJson, PracticeRequestError, requirePracticeObject, requirePracticeString } from "@/lib/harness-practice";
 
 export async function POST(request: Request) {
+  const startupRefusal = startupRouteRefusal("/api/harness"); if (startupRefusal) return startupRefusal;
+
   try {
     const body = requirePracticeObject(await request.json());
     const sessionId = requirePracticeString(body, "sessionId");

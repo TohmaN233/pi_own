@@ -20,6 +20,8 @@
 .conversation { display:flex; align-items:center; justify-content:space-between; gap:16px; padding:18px 0; border-bottom:1px solid var(--border); }
 .conversation a { display:block; font-size:16px; margin-bottom:6px; overflow-wrap:anywhere; }
 .conversation>div { min-width:0; }
+.conversationActions { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+.deleteConfirmation { display:grid; gap:8px; max-width:320px; font-size:12px; color:var(--text-muted); }
 .error { color:#dc6945; overflow-wrap:anywhere; }
 .defaults { margin:24px 0; padding:16px 0; border-top:1px solid var(--border); border-bottom:1px solid var(--border); }
 .defaults pre { white-space:pre-wrap; overflow-wrap:anywhere; max-height:300px; overflow-y:auto; font:inherit; line-height:1.6; }

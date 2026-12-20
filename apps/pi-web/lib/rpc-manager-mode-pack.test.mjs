@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,12 +9,13 @@ import { createJiti } from "jiti";
 test("rpc manager rebuilds and verifies generic Mode Pack runtimes instead of mutating prompt only", async () => {
   const source = await readFile(new URL("./rpc-manager.ts", import.meta.url), "utf8");
   assert.match(source, /createModePackServices/);
-  assert.match(source, /additionalSkillPaths: plan\.skillPaths/);
-  assert.match(source, /additionalExtensionPaths: plan\.extensionPaths/);
+  assert.match(source, /additionalSkillPaths: \[\.\.\.plan\.skillPaths/);
+  assert.match(source, /additionalExtensionPaths: \[\.\.\.plan\.extensionPaths/);
   assert.match(source, /noExtensions: true/);
   assert.match(source, /verifyModePackRuntime/);
   assert.match(source, /appendModePackBinding/);
   assert.match(source, /recoverModePackBindingHistory/);
+  assert.match(source, /A live session still carries the Mode Pack snapshot/);
   assert.match(source, /An unpinned Mode Pack must not replace a persisted session.s saved model/);
   // Candidate shutdown must precede the durable binding write. The behavioral
   // test below exercises this transaction; keep this source check independent
@@ -34,7 +35,10 @@ test("real Pi runtime switches, restarts, forks, and fails closed after a commit
   const agentDir = join(root, "agent");
   mkdirSync(cwd, { recursive: true });
   mkdirSync(agentDir, { recursive: true });
+  const skillsDir = join(root, "skills");
+  cpSync(new URL("../../../skills/", import.meta.url), skillsDir, { recursive: true });
   const overrides = {
+    PI_SKILLS_DIR: skillsDir,
     PI_CODING_AGENT_DIR: agentDir,
     PI_CODING_AGENT_SESSION_DIR: join(root, "sessions"),
     PI_LEARNING_HARNESS_DIR: join(root, "harness"),
@@ -283,11 +287,12 @@ test("real Pi runtime switches, restarts, forks, and fails closed after a commit
   const beforePrompt = await getSessionModeSettings(sessionId);
   assert.ok(beforePrompt.skills.length >= 10, "the built-in local skill library must be visible even if this mode uses none");
   const prompt = "Help this teacher plan a statistics lesson. Keep evidence separate from conjecture.";
-  const patch = { systemPrompt: prompt, skills: [{ id: "education.visual-explanation", enabled: true }] };
+  const patch = { systemPrompt: prompt, skills: [{ id: "shared.personal-skill-builder", enabled: true }] };
   const request = { sessionId, expectedSnapshotId: beforePrompt.snapshotId, idempotencyKey: "settings-prompt-skills", settingsPatch: patch };
   const edited = await updateSessionModeSettings(request);
   assert.equal(edited.systemPrompt, prompt);
-  assert.ok(edited.skills.find((skill) => skill.id === "education.visual-explanation").loaded);
+  assert.ok(edited.skills.find((skill) => skill.id === "shared.personal-skill-builder").loaded,
+    "the rebuilt mode must report its current Skill prompt instead of replaying the previous turn");
   assert.ok(rpc.getRpcSession(sessionId).systemPrompt.includes(prompt));
   const revision = readBinding().revision;
   await updateSessionModeSettings(request);
@@ -298,9 +303,9 @@ test("real Pi runtime switches, restarts, forks, and fails closed after a commit
   await rpc.activateGenericModePack({ sessionId, modePackId: "general", expectedSnapshotId: away.binding.snapshot.resourceSnapshotId, idempotencyKey: "settings-return" });
   assert.equal((await getSessionModeSettings(sessionId)).systemPrompt, prompt);
   const current = await getSessionModeSettings(sessionId);
-  const off = await updateSessionModeSettings({ sessionId, expectedSnapshotId: current.snapshotId, idempotencyKey: "settings-skill-off", settingsPatch: { skills: [{ id: "education.visual-explanation", enabled: false }] } });
-  assert.equal(off.skills.find((skill) => skill.id === "education.visual-explanation").loaded, false);
-  assert.ok(!rpc.getRpcSession(sessionId).systemPrompt.includes('<mode-pack-resource id="skill:education.visual-explanation"'));
+  const off = await updateSessionModeSettings({ sessionId, expectedSnapshotId: current.snapshotId, idempotencyKey: "settings-skill-off", settingsPatch: { skills: [{ id: "shared.personal-skill-builder", enabled: false }] } });
+  assert.equal(off.skills.find((skill) => skill.id === "shared.personal-skill-builder").loaded, false);
+  assert.ok(!rpc.getRpcSession(sessionId).systemPrompt.includes('<mode-pack-resource id="skill:shared.personal-skill-builder"'));
 
   // Ordinary controls revise the pack without dropping its prompt/skills or identity.
   const setTools = async (toolNames) => {

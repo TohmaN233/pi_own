@@ -1,3 +1,5 @@
+import { assertStartupModeSelection, startupModeSelectionEnabled } from "./startup-mode-admission";
+import { applyHostCompactionPolicy } from "./compaction-policy";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import {
   createAgentSessionFromServices,
@@ -28,13 +30,14 @@ import {
 } from "../../../packages/mode-pack-host/src/index.ts";
 import * as Base from "./rpc-manager-base";
 import { forkGenericModePackSession } from "./mode-pack-fork";
-import { getLearningHarness } from "./harness-server";
+import { hasHarnessRuntimeJournal, assertNoHarnessBindingForGeneric } from "./harness-server";
 import {
   applyModePackToolSelection,
   buildModePackRuntimePlan,
   buildModePackRuntimePlanFromInventory,
   collectModePackRuntimeEvidence,
   expectedModePackActiveTools,
+  projectSkillEvidenceIds,
   inspectModePackInventory,
   summarizeInventory,
   type ModePackRuntimePlan,
@@ -42,32 +45,46 @@ import {
 import { ModePackStore, modePackDefinitionSelection } from "./mode-pack-store";
 import {
   createProjectCommandExtensions,
-  preferUserBashExtension,
+  preferUserProjectCommandExtensions,
 } from "./project-command-env";
 import { qualifyModePublicRegistrations } from "./mode-public-registration";
 import { getProjectTrustStatus, projectTrustReloadOptions } from "./project-trust";
 import {
   cacheSessionPath,
   invalidateSessionListCache,
+  openSessionManager,
   resolveSessionPath,
 } from "./session-reader";
 import { resolveVisibleModels, selectInitialModelScope } from "./model-scope";
 import { notifySessionComplete } from "./web-push";
 import { persistCommittedRuntimeSettings } from "./session-runtime-settings";
-import { activePortableModePackage, activePortableModePackageForSnapshot } from "./portable-mode-pack-registry";
+import { activePortableModePackageManifestForSnapshot } from "./portable-mode-pack-registry";
 import { ensurePortableModePackageInstalled, portablePackageRuntimeDirectory, type PortableModePackageSelection } from "./portable-mode-package-install";
 import { bundledCodeModePackage } from "./bundled-code-mode-package";
 import { configureSelectedModeRuntimeDependencies, loadModeExtensions, registerModeSubagentCapabilityCeiling } from "./mode-extension-loader";
 import { createHostFffExtensionFactory } from "./host-fff";
 import { hasExplicitlyUninstalledResources, isExplicitlyUninstalledPackage } from "./resource-uninstall-state";
 import { createHostBaselineExtensions, preferHostBaselinePlugins, registeredHostBaselineToolNames } from "./host-baseline-plugins";
+import { createPiWebBuiltinExtensions, readBuiltinExtensionSwitches } from "./builtin-extensions";
+import type { McpHost } from "./mcp-host";
+import { installModeMcpAdmission } from "./mode-mcp-admission";
+import { getOhMyGameCapabilities } from "./ohmygame-capabilities";
+import { readOhMyGameOwnerBindings } from "./ohmygame-session-broker";
+import { createReadOnlyMcpPolicyExtension } from "./mcp-read-only-policy";
 import { createPiBuiltinModeExtensions, nativeMcpDirectToolNames } from "./pi-builtin-mode-extensions";
 import { studyModePhaseForSnapshot } from "./study-mode-policy";
 import { COURSE_WORKFLOW_MIGRATION_MARKER, isRetiredCourseResource, isKnownLegacyCourseDefaultPrompt,
   needsCourseWorkflowSnapshotMigration, isBuiltinCourseHostUpgrade } from "./course-workflow-migration";
-import { needsLearningWorkflowDefaults, isPreviousStudyDefaultPrompt, LEARNING_WORKFLOW_CONTROL_MARKER } from "./learning-workflow-defaults";
+import { needsLearningWorkflowDefaults, isPreviousStudyDefaultPrompt, LEARNING_WORKFLOW_CONTROL_MARKER, isRetiredLearningSkill } from "./learning-workflow-defaults";
 
 export * from "./rpc-manager-base";
+
+export function prepareHostUpgrade({ unattended = false } = {}): ReturnType<typeof Base.prepareHostUpgrade> {
+  return Base.prepareHostUpgrade(globalThis.__piOhMyGameRuntimeHosts?.size ? async () => {
+    const { retireIdleOhMyGameRuntimes } = await import("./ohmygame-runtime-host");
+    await retireIdleOhMyGameRuntimes({ unattended });
+  } : undefined);
+}
 
 function modePackStore(): ModePackStore {
   return new ModePackStore();
@@ -89,7 +106,7 @@ function snapshotSelection(snapshot: ResourceSnapshot, patch?: ModePackSettingsP
     const existing = resources.find((resource) => resource.kind === "skill" && resource.id === skill.id);
     if (existing) existing.enabled = skill.enabled;
     else if (skill.enabled && snapshot.packageContentHash) {
-      const archive = snapshot.packageContentHash ? activePortableModePackageForSnapshot(snapshot) : null;
+      const archive = snapshot.packageContentHash ? activePortableModePackageManifestForSnapshot(snapshot) : null;
       const resource = archive?.resources.find((candidate) => candidate.kind === "skill" && candidate.id === skill.id);
       if (!resource) {
         throw new Error(`Skill is not an optional resource in this Mode Pack: ${skill.id}`);
@@ -107,7 +124,7 @@ function snapshotSelection(snapshot: ResourceSnapshot, patch?: ModePackSettingsP
  * intentionally excluded from the archive hash, so their old required/default
  * flags are not authoritative for a fork sharing the same payload. */
 function knownPortableSkillIds(snapshot: ResourceSnapshot): ReadonlySet<string> {
-  const archive = activePortableModePackageForSnapshot(snapshot);
+  const archive = activePortableModePackageManifestForSnapshot(snapshot);
   if (!archive) return new Set();
   return new Set(archive.resources
     .filter((resource) => resource.kind === "skill")
@@ -143,7 +160,7 @@ function selectionForExplicitModeActivation(
 
 async function packageInventory(cwd: string, snapshot: ResourceSnapshot, selection: PortableModePackageSelection) {
   if (!snapshot.packageContentHash) return inspectModePackInventory(cwd);
-  const archive = activePortableModePackageForSnapshot(snapshot);
+  const archive = activePortableModePackageManifestForSnapshot(snapshot);
   if (!archive) throw new Error(`Portable Mode Package is unavailable: ${snapshot.packageContentHash}`);
   return inspectModePackInventory(cwd, {
     packageContentHash: snapshot.packageContentHash,
@@ -155,14 +172,14 @@ async function packageInventory(cwd: string, snapshot: ResourceSnapshot, selecti
 
 async function ensureSelectedPackageDependencies(snapshot: ResourceSnapshot, selection: PortableModePackageSelection): Promise<void> {
   if (!snapshot.packageContentHash) return;
-  const archive = activePortableModePackageForSnapshot(snapshot);
+  const archive = activePortableModePackageManifestForSnapshot(snapshot);
   if (!archive) throw new Error(`Portable Mode Package is unavailable: ${snapshot.packageContentHash}`);
   await ensurePortableModePackageInstalled(archive, selection);
 }
 
 function selectedRuntimeBinDirectories(snapshot: ResourceSnapshot): string[] {
   if (!snapshot.packageContentHash) return [];
-  const archive = activePortableModePackageForSnapshot(snapshot);
+  const archive = activePortableModePackageManifestForSnapshot(snapshot);
   if (!archive) throw new Error(`Portable Mode Package is unavailable: ${snapshot.packageContentHash}`);
   return [join(portablePackageRuntimeDirectory(archive, snapshotSelection(snapshot)), "node_modules", ".bin")];
 }
@@ -170,6 +187,7 @@ const MODE_PACK_START_PREFIX = "mode-pack-start:";
 
 interface ModeResourceLoaderInternals {
   eventBus: EventBus;
+  loadExtensionPaths(paths: string[], runtime?: ExtensionRuntime): Promise<LoadExtensionsResult>;
   loadExtensionFactories(runtime: ExtensionRuntime): Promise<{ extensions: LoadExtensionsResult["extensions"]; errors: LoadExtensionsResult["errors"] }>;
   addExtensionConflictDiagnostics(result: LoadExtensionsResult): void;
   loadFinalExtensionSet(paths: string[], preTrustExtensions?: LoadExtensionsResult): Promise<LoadExtensionsResult>;
@@ -182,7 +200,7 @@ async function createModePackServices(options: {
   settingsManager: SettingsManager;
   resourceLoaderOptions: Omit<ConstructorParameters<typeof DefaultResourceLoader>[0], "cwd" | "agentDir" | "settingsManager">;
   resourceLoaderReloadOptions: Parameters<DefaultResourceLoader["reload"]>[0];
-  portableArchive?: ReturnType<typeof activePortableModePackageForSnapshot>;
+  portableArchive?: ReturnType<typeof activePortableModePackageManifestForSnapshot>;
 }) {
   const resourceLoader = new DefaultResourceLoader({
     ...options.resourceLoaderOptions,
@@ -192,10 +210,15 @@ async function createModePackServices(options: {
   });
   const internals = resourceLoader as unknown as ModeResourceLoaderInternals;
   internals.loadFinalExtensionSet = async (paths, preTrustExtensions) => {
+    const extensionLoadStartedAt = Date.now();
     const previouslyLoaded = new Map((preTrustExtensions?.extensions ?? []).map((extension) => [extension.resolvedPath, extension]));
     const failures = new Set((preTrustExtensions?.errors ?? []).map((error) => error.path));
     const remaining = paths.filter((path) => !previouslyLoaded.has(path) && !failures.has(path));
-    const loaded = await loadModeExtensions(remaining, options.cwd, internals.eventBus, preTrustExtensions?.runtime, options.portableArchive ?? undefined, options.modeScope);
+    const loaded = await loadModeExtensions(remaining.filter((path) => !path.startsWith("builtin:")), options.cwd, internals.eventBus, preTrustExtensions?.runtime, options.portableArchive ?? undefined, options.modeScope);
+    const native = await internals.loadExtensionPaths(remaining.filter((path) => path.startsWith("builtin:")), loaded.runtime);
+    if (process.env.PI_WEB_TRACE_MODE_SWITCH === "1") console.info("[mode-pack] selected extension loading timing", { modeScope: options.modeScope, paths: remaining, durationMs: Date.now() - extensionLoadStartedAt });
+    loaded.extensions.push(...native.extensions);
+    loaded.errors.push(...native.errors);
     for (const extension of loaded.extensions) previouslyLoaded.set(extension.resolvedPath, extension);
     const inline = preTrustExtensions?.extensions.filter((extension) => extension.path.startsWith("<inline:")) ?? [];
     const ordered = paths.map((path) => previouslyLoaded.get(path)).filter((extension): extension is LoadExtensionsResult["extensions"][number] => extension !== undefined);
@@ -205,7 +228,9 @@ async function createModePackServices(options: {
       errors: [...(preTrustExtensions?.errors ?? []), ...loaded.errors],
       runtime: loaded.runtime,
     };
+    const factoryLoadStartedAt = Date.now();
     const factories = await internals.loadExtensionFactories(result.runtime);
+    if (process.env.PI_WEB_TRACE_MODE_SWITCH === "1") console.info("[mode-pack] extension factory loading timing", { modeScope: options.modeScope, durationMs: Date.now() - factoryLoadStartedAt });
     result.extensions.push(...factories.extensions);
     result.errors.push(...factories.errors);
     const qualified = qualifyModePublicRegistrations(result.extensions);
@@ -225,10 +250,15 @@ async function createModePackServices(options: {
     requiresTrust: projectTrust.requiresTrust,
     trusted: projectTrust.trusted,
   });
+  const resourceLoadStartedAt = Date.now();
   await resourceLoader.reload();
+  if (process.env.PI_WEB_TRACE_MODE_SWITCH === "1") console.info("[mode-pack] resource loading timing", { modeScope: options.modeScope, durationMs: Date.now() - resourceLoadStartedAt });
+  const modelRuntimeStartedAt = Date.now();
   const modelRuntime = await ModelRuntime.create({
     authPath: join(options.agentDir, "auth.json"),
     modelsPath: join(options.agentDir, "models.json"),
+    // Availability is refreshed below after every selected provider is registered.
+    refreshOnCreate: false,
   });
   const diagnostics: Array<{ type: "info" | "warning" | "error"; message: string }> = [];
   const extensions = resourceLoader.getExtensions();
@@ -254,6 +284,7 @@ async function createModePackServices(options: {
   }
   extensions.runtime.pendingNativeProviderRegistrations = [];
   await modelRuntime.refresh({ allowNetwork: false });
+  if (process.env.PI_WEB_TRACE_MODE_SWITCH === "1") console.info("[mode-pack] model runtime timing", { modeScope: options.modeScope, durationMs: Date.now() - modelRuntimeStartedAt });
   return { cwd: options.cwd, agentDir: options.agentDir, modelRuntime, settingsManager: options.settingsManager, resourceLoader, diagnostics };
 }
 
@@ -338,12 +369,18 @@ function verifyBoundModePackRuntime(
 class ModePackAgentSessionWrapper extends Base.AgentSessionWrapper {
   readonly modePackSnapshot: ResourceSnapshot;
   private runtimeCleanup: (() => void) | null = null;
+  private modeMcpAdmissionCleanup: (() => void) | null = null;
 
   constructor(
     inner: ConstructorParameters<typeof Base.AgentSessionWrapper>[0],
     snapshot: ResourceSnapshot,
+    mcpHost?: McpHost,
   ) {
     super(inner, {
+      ...(mcpHost ? { mcpHost } : {}),
+      // A rebuilt mode owns the next turn's prompt. The SDK state replays the
+      // previous run from JSONL, while this getter renders the current mode.
+      exactSystemPrompt: () => inner.systemPrompt,
       chatOnly: false,
       profileSnapshot: snapshot,
       onAgentRunComplete: (sessionId: string) => {
@@ -353,6 +390,7 @@ class ModePackAgentSessionWrapper extends Base.AgentSessionWrapper {
       },
     });
     this.modePackSnapshot = snapshot;
+    if (mcpHost?.hasSelectedModeServers()) this.modeMcpAdmissionCleanup = installModeMcpAdmission(inner, mcpHost);
   }
 
   override async send(command: Record<string, unknown>): Promise<unknown> {
@@ -397,6 +435,9 @@ class ModePackAgentSessionWrapper extends Base.AgentSessionWrapper {
   }
 
   override destroy(): void {
+    const admissionCleanup = this.modeMcpAdmissionCleanup;
+    this.modeMcpAdmissionCleanup = null;
+    admissionCleanup?.();
     const cleanup = this.runtimeCleanup;
     this.runtimeCleanup = null;
     cleanup?.();
@@ -409,7 +450,26 @@ class ModePackAgentSessionWrapper extends Base.AgentSessionWrapper {
  * makes a packaged workspace slow to open. */
 export function getLiveModePackSnapshot(sessionId: string): ResourceSnapshot | null {
   const live = Base.getRpcSession(sessionId);
-  return live instanceof ModePackAgentSessionWrapper && live.isAlive() ? live.modePackSnapshot : null;
+  if (!live?.isAlive()) return null;
+  // Class identity is not stable across the agent loader and the server bundle.
+  // A live session still carries the Mode Pack snapshot, or can recover it from its own entries.
+  const attached = (live as { modePackSnapshot?: ResourceSnapshot }).modePackSnapshot;
+  if (attached?.profileId) return attached;
+  const recovered = recoverModePackBindingHistory(
+    live.inner.sessionManager.getEntries() as unknown as ModePackEntryLike[],
+    sessionId,
+  ).current?.snapshot;
+  return recovered?.profileId ? recovered : null;
+}
+
+/** A saved binding may authorize restoring Pi, but cannot authorize runtime work. */
+export async function getPersistedModePackSnapshot(sessionId: string): Promise<{ snapshot: ResourceSnapshot; sessionFile: string } | null> {
+  const sessionFile = await resolveSessionPath(sessionId);
+  if (!sessionFile) return null;
+  const manager = openSessionManager(sessionFile);
+  if (manager.getSessionId() !== sessionId) return null;
+  const snapshot = modePackRecovery(manager).current?.snapshot;
+  return snapshot ? { snapshot, sessionFile } : null;
 }
 
 interface GenericModePackRuntimeStatus {
@@ -484,6 +544,7 @@ function getModePackStartLocks(): Map<
 }
 
 function acquireModePackActivation(sessionId: string): () => void {
+  Base.assertHostUpgradeNotPending();
   const locks = globalThis.__piModePackActivationLocks ??= new Set<string>();
   if (locks.has(sessionId)) throw new Error("A Mode Pack activation is already in progress for this session.");
   if (getModePackStartLocks().has(`${MODE_PACK_START_PREFIX}${sessionId}`)) {
@@ -499,14 +560,24 @@ function acquireModePackActivation(sessionId: string): () => void {
 }
 
 async function withModePackTransition<T>(sessionId: string, operation: () => Promise<T>): Promise<T> {
+  Base.assertHostUpgradeNotPending();
   const inherited = modePackTransitions.getStore()?.get(sessionId);
   // An async descendant can retain an ALS store after its parent has finished.
   // Only a live lease may re-enter; an expired one must acquire a fresh lock.
   if (inherited?.active) return operation();
-  const registered = Base.getRpcSession(sessionId);
-  const existing = registered?.isAlive() ? registered : undefined;
-  assertNoCourseBinding(sessionId);
+  await assertNoCourseBinding(sessionId);
   const releaseGlobal = acquireModePackActivation(sessionId);
+  // A session can finish starting during the asynchronous course check. Read
+  // it only after acquiring the global transition lock, then lock that exact
+  // live writer before any metadata or profile change can proceed.
+  const registered = Base.getRpcSession(sessionId);
+  if (registered && !registered.isAlive()) {
+    releaseGlobal();
+    throw new Error("The Pi session is closing; retry after its current writer has finished.");
+  }
+  const existing = registered;
+  try { if (existing) assertNoHarnessBindingForGeneric(existing.inner.sessionManager); }
+  catch (error) { releaseGlobal(); throw error; }
   if (existing && !existing.tryAcquireProfileTransition()) {
     releaseGlobal();
     throw new Error("Wait for the current Pi command to finish before switching Mode Packs.");
@@ -523,6 +594,11 @@ async function withModePackTransition<T>(sessionId: string, operation: () => Pro
   }
 }
 
+/** Serialize Host-owned dormant metadata edits with activation and live turns. */
+export function withModePackSessionMetadataTransition<T>(sessionId: string, operation: () => Promise<T>): Promise<T> {
+  return withModePackTransition(sessionId, operation);
+}
+
 function modePackRecovery(sessionManager: SessionManager) {
   return recoverModePackBindingHistory(
     sessionManager.getEntries() as unknown as ModePackEntryLike[],
@@ -530,10 +606,14 @@ function modePackRecovery(sessionManager: SessionManager) {
   );
 }
 
-function assertNoCourseBinding(sessionId: string): void {
-  if (getLearningHarness().findCurrentSession(sessionId)) {
-    throw new Error("Course-bound sessions must switch through the Learning Harness Mode Pack transaction.");
+async function assertNoCourseBinding(sessionId: string, manager?: SessionManager): Promise<void> {
+  let source = manager ?? Base.getRpcSession(sessionId)?.inner.sessionManager;
+  if (!source) {
+    const path = await resolveSessionPath(sessionId);
+    if (!path) return;
+    source = SessionManager.open(path, undefined);
   }
+  assertNoHarnessBindingForGeneric(source);
 }
 
 function registry(): Map<string, Base.AgentSessionWrapper> {
@@ -544,6 +624,7 @@ function registry(): Map<string, Base.AgentSessionWrapper> {
 }
 
 function registerPreparedWrapper(wrapper: Base.AgentSessionWrapper): void {
+  Base.assertHostUpgradeNotPending();
   const sessions = registry();
   const sessionId = wrapper.sessionId;
   if (wrapper.sessionFile) cacheSessionPath(sessionId, wrapper.sessionFile);
@@ -569,6 +650,8 @@ function persistUnflushedSession(sessionManager: SessionManager): void {
 
 /** A durable product binding must never reference an in-memory-only Pi identity. */
 export function createPersistedGenericSession(cwd: string, name: string, snapshot?: ResourceSnapshot): string {
+  Base.assertHostUpgradeNotPending();
+  assertStartupModeSelection(snapshot ?? "general");
   const manager = SessionManager.create(cwd);
   manager.appendSessionInfo(name);
   if (snapshot) {
@@ -583,7 +666,7 @@ export function createPersistedGenericSession(cwd: string, name: string, snapsho
 }
 
 export async function persistGenericSession(sessionId: string): Promise<void> {
-  assertNoCourseBinding(sessionId);
+  await assertNoCourseBinding(sessionId);
   const live = Base.getRpcSession(sessionId);
   if (live?.isAlive()) {
     persistUnflushedSession(live.inner.sessionManager);
@@ -657,13 +740,27 @@ async function createModePackCandidate(options: {
   });
   initTheme();
   const agentDir = getAgentDir();
-  const settingsManager = SettingsManager.create(sessionCwd, agentDir);
+  const settingsManager = applyHostCompactionPolicy(SettingsManager.create(sessionCwd, agentDir));
+  const gameCapabilities = getOhMyGameCapabilities(options.sessionManager.getSessionId(), sessionCwd, options.snapshot);
+  const isGameConversation = options.sessionManager.getEntries().some((entry) => entry.type === "custom" && entry.customType === "pi-web-ohmygame-conversation-binding");
+  if (isGameConversation && !gameCapabilities) throw new Error("OhMyGame conversation requires its authenticated game workspace and checkpoint service; reopen it from the game workspace");
+  const usesAmbientMcp = studyModePhaseForSnapshot(options.snapshot) === null && (plan.toolNames.length > 0 || plan.extensionPaths.length > 0);
+  const builtinSwitches = usesAmbientMcp ? await readBuiltinExtensionSwitches({
+    agentDir, cwd: sessionCwd, projectTrusted: getProjectTrustStatus(sessionCwd, agentDir).trusted,
+  }) : undefined;
+  if (gameCapabilities?.modeServers.some((server) => server.config.enabled !== false) && !builtinSwitches?.mcp.enabled) {
+    throw new Error("OhMyGame project Connections require the MCP switch selected for this session");
+  }
+  const builtins = usesAmbientMcp ? await createPiWebBuiltinExtensions({
+    agentDir, mcpOnly: true, codemodeAvailable: plan.toolNames.includes("codemode"),
+    ...(gameCapabilities ? { modeServers: gameCapabilities.modeServers, wrapModeTransport: (base) => gameCapabilities.wrapModeTransport(base) } : {}),
+  }) : undefined;
   const services = await createModePackServices({
     cwd: sessionCwd,
     agentDir,
     modeScope: options.snapshot.profileId,
     settingsManager,
-    portableArchive: options.snapshot.packageContentHash ? activePortableModePackageForSnapshot(options.snapshot) : null,
+    portableArchive: options.snapshot.packageContentHash ? activePortableModePackageManifestForSnapshot(options.snapshot) : null,
     resourceLoaderOptions: {
       noExtensions: true,
       noSkills: true,
@@ -673,8 +770,8 @@ async function createModePackCandidate(options: {
       // AGENTS/APPEND_SYSTEM files. Code Mode opts into the upstream coding
       // prompt and repository context explicitly through `append`.
       noContextFiles: plan.systemPromptMode === "replace",
-      additionalExtensionPaths: plan.extensionPaths,
-      additionalSkillPaths: plan.skillPaths,
+      additionalExtensionPaths: [...plan.extensionPaths, ...(builtinSwitches?.mcp.enabled ? ["builtin:mcp"] : [])],
+      additionalSkillPaths: [...plan.skillPaths, ...(gameCapabilities?.skillPaths ?? [])],
       additionalPromptTemplatePaths: plan.promptPaths,
       additionalThemePaths: plan.themePaths,
       ...(plan.systemPromptMode === "append"
@@ -686,9 +783,12 @@ async function createModePackCandidate(options: {
           }),
       extensionFactories: [
         ...createPiBuiltinModeExtensions(plan.toolNames, {
-          mcp: studyModePhaseForSnapshot(options.snapshot) === null && (plan.toolNames.length > 0 || plan.extensionPaths.length > 0),
+          mcp: false,
           models: studyModePhaseForSnapshot(options.snapshot) === null,
         }),
+        ...(builtins?.extensions ?? []),
+        ...(gameCapabilities?.extensionFactories ?? []),
+        ...(usesAmbientMcp ? [createReadOnlyMcpPolicyExtension({ getToolSelection: () => plan.toolNames })] : []),
         ...await createHostBaselineExtensions({ tools: plan.toolNames.length > 0 || plan.extensionPaths.length > 0, modeScope: options.snapshot.profileId, snapshot: options.snapshot, modePackOwnsCeiling: true, permissionEntry: plan.extensionPaths.find(path => path.replaceAll("\\", "/").includes("/node_modules/pi-permission-system/")) }),
         ...createProjectCommandExtensions({
           cwd: sessionCwd,
@@ -697,7 +797,7 @@ async function createModePackCandidate(options: {
         }),
         ...(plan.toolNames.includes("grep") || plan.toolNames.includes("find") ? [await createHostFffExtensionFactory()].filter((factory): factory is NonNullable<typeof factory> => factory !== null) : []),
       ],
-      extensionsOverride: (base) => preferUserBashExtension(preferHostBaselinePlugins(base)),
+      extensionsOverride: (base) => preferUserProjectCommandExtensions(preferHostBaselinePlugins(base)),
     },
     resourceLoaderReloadOptions: projectTrustReloadOptions(sessionCwd, agentDir),
   });
@@ -726,16 +826,25 @@ async function createModePackCandidate(options: {
     ...(initial.thinkingLevel ? { thinkingLevel: initial.thinkingLevel } : {}),
     ...(initial.scopedModels.length > 0 ? { scopedModels: initial.scopedModels } : {}),
   });
+  gameCapabilities?.installGuard(inner);
   if (process.env.PI_WEB_TRACE_MODE_SWITCH === "1") console.info("[mode-pack] candidate session timing", { modeScope: options.snapshot.profileId, durationMs: Date.now() - candidateStartedAt });
-  const wrapper = new ModePackAgentSessionWrapper(inner, options.snapshot);
+  const wrapper = new ModePackAgentSessionWrapper(inner, options.snapshot, builtins?.mcpHost);
   wrapper.start();
   wrapper.beginExtensionBinding();
   try {
     await wrapper.waitUntilReady();
     if (process.env.PI_WEB_TRACE_MODE_SWITCH === "1") console.info("[mode-pack] candidate ready timing", { modeScope: options.snapshot.profileId, durationMs: Date.now() - candidateStartedAt });
     await configureSelectedModeRuntimeDependencies(inner, plan.extensionPaths);
-    applyModePackToolSelection(inner, plan);
-    const allowedTools = [...new Set([...expectedModePackActiveTools(inner, plan), ...registeredHostBaselineToolNames(inner)])];
+    gameCapabilities?.verifyLoaded(inner);
+    const selectedTools = applyModePackToolSelection(inner, plan);
+    if (gameCapabilities) {
+      const known = new Set(inner.getAllTools().map((tool) => tool.name));
+      const missing = gameCapabilities.toolNames.filter((name) => !known.has(name));
+      if (missing.length) throw new Error(`OhMyGame selected project tools were not registered: ${missing.join(", ")}`);
+      inner.setActiveToolsByName([...new Set([...selectedTools, ...gameCapabilities.toolNames])]);
+    }
+    const expectedTools = [...new Set([...expectedModePackActiveTools(inner, plan), ...(gameCapabilities?.toolNames ?? [])])].sort();
+    const allowedTools = [...new Set([...expectedTools, ...registeredHostBaselineToolNames(inner)])];
     enforceModePackToolCeiling(inner, allowedTools);
     const subagentCeiling = await registerModeSubagentCapabilityCeiling({
       sessionId: wrapper.sessionId,
@@ -743,10 +852,12 @@ async function createModePackCandidate(options: {
       allowedTools,
     });
     if (subagentCeiling) wrapper.setModePackRuntimeCleanup(() => subagentCeiling.dispose());
-    const evidence = collectModePackRuntimeEvidence(inner, plan);
+    const projectSkillFiles = gameCapabilities?.skillFiles ?? [];
+    const evidence = collectModePackRuntimeEvidence(inner, plan, projectSkillFiles);
     const verification = verifyBoundModePackRuntime(options.snapshot, evidence, {
       ...plan.expected,
-      activeTools: expectedModePackActiveTools(inner, plan),
+      activeTools: expectedTools,
+      loadedSkillIds: [...new Set([...plan.expected.loadedSkillIds, ...projectSkillEvidenceIds(projectSkillFiles)])].sort(),
     }, plan, inner);
     if (!verification.verified) {
       throw new Error(`Mode Pack runtime verification failed: ${verification.issues.join("; ")}`);
@@ -812,6 +923,7 @@ async function startPersistedModePackSession(
   sessionFile: string,
   options: { preserveTranscript?: boolean } = {},
 ): Promise<{ session: Base.AgentSessionWrapper; realSessionId: string }> {
+  Base.assertHostUpgradeNotPending();
   // A rollback is restoring an already durable binding. SDK construction can
   // journal model/thinking defaults, so construct from a private copy and then
   // reattach the live manager to the untouched authoritative transcript.
@@ -847,10 +959,12 @@ async function startPersistedModePackSession(
     const recovery = modePackRecovery(sessionManager);
     const source = recovery.current ?? recovery.inherited;
     if (!source) throw new Error("No Mode Pack binding is available for this session");
-    assertNoCourseBinding(sessionManager.getSessionId());
+    assertStartupModeSelection(source.snapshot);
+    await assertNoCourseBinding(sessionManager.getSessionId(), sessionManager);
     let courseMigrationSnapshot: ResourceSnapshot | null = null;
-    const learningMigration = !options.preserveTranscript && needsLearningWorkflowDefaults(source.snapshot);
-    const courseArchive = source.snapshot.packageContentHash ? activePortableModePackageForSnapshot(source.snapshot) : null;
+    const learningMigration = !options.preserveTranscript && (needsLearningWorkflowDefaults(source.snapshot)
+      || source.snapshot.resources.some(resource => isRetiredLearningSkill(resource.kind, resource.id)));
+    const courseArchive = source.snapshot.packageContentHash ? activePortableModePackageManifestForSnapshot(source.snapshot) : null;
     if ((!options.preserveTranscript && needsCourseWorkflowSnapshotMigration(source.snapshot, courseArchive)) || learningMigration) {
       const migrated = await modePackStore().resolve(source.snapshot.profileId, sessionManager.getCwd());
       courseMigrationSnapshot = (await resolveSavedModeSettings(source.snapshot, undefined, sessionManager.getCwd(), undefined, migrated.definition)).snapshot;
@@ -946,11 +1060,27 @@ export async function startRpcSession(
   cwd: string | undefined,
   options: Base.RpcSessionStartOptions = {},
 ): Promise<{ session: Base.AgentSessionWrapper; realSessionId: string }> {
+  Base.assertHostUpgradeNotPending();
+  if (options.harnessResourceSnapshot) assertStartupModeSelection(options.harnessResourceSnapshot);
+  if (options.harnessCourseVersionId) assertStartupModeSelection("study-research");
+  if (!sessionFile && !options.harnessResourceSnapshot && !options.harnessCourseVersionId) assertStartupModeSelection("general");
   if (globalThis.__piModePackActivationLocks?.has(sessionId)) {
     throw new Error("A Mode Pack activation is in progress; retry after runtime cutover.");
   }
   const existing = Base.getRpcSession(sessionId);
   if (existing?.isAlive() && !options.deferRegister) return { session: existing, realSessionId: sessionId };
+  const closingWait = !options.deferRegister ? Base.closingRpcSessionWait(sessionId) : null;
+  if (closingWait) {
+    const locks = globalThis.__piStartLocks ??= new Map();
+    const inflight = locks.get(sessionId);
+    if (inflight) return inflight;
+    const waiting: Promise<{ session: Base.AgentSessionWrapper; realSessionId: string }> = closingWait.then(() => {
+      if (locks.get(sessionId) === waiting) locks.delete(sessionId);
+      return startRpcSession(sessionId, sessionFile, cwd, options);
+    });
+    locks.set(sessionId, waiting);
+    return waiting;
+  }
   if (
     !sessionFile
     || options.harnessCourseVersionId
@@ -961,6 +1091,8 @@ export async function startRpcSession(
   }
   const probe = SessionManager.open(sessionFile, undefined);
   const recovery = modePackRecovery(probe);
+  if (recovery.current || recovery.inherited) assertStartupModeSelection((recovery.current ?? recovery.inherited)!.snapshot);
+  else assertStartupModeSelection(hasHarnessRuntimeJournal(probe) ? "study-research" : "general");
   if (!recovery.current && !recovery.inherited) {
     return Base.startRpcSession(sessionId, sessionFile, cwd, options);
   }
@@ -1032,11 +1164,14 @@ function runtimeStatusFromLive(
       packageContentHash: binding?.snapshot.packageContentHash ?? null,
     };
   }
+  const gameCapabilities = getOhMyGameCapabilities(wrapper.sessionId, wrapper.cwd, binding.snapshot);
+  const projectSkillFiles = gameCapabilities?.skillFiles ?? [];
   const expected = {
     ...plan.expected,
-    activeTools: expectedModePackActiveTools(wrapper.inner, plan),
+    activeTools: [...new Set([...expectedModePackActiveTools(wrapper.inner, plan), ...(gameCapabilities?.toolNames ?? [])])].sort(),
+    loadedSkillIds: [...new Set([...plan.expected.loadedSkillIds, ...projectSkillEvidenceIds(projectSkillFiles)])].sort(),
   };
-  const evidence = collectModePackRuntimeEvidence(wrapper.inner, plan);
+  const evidence = collectModePackRuntimeEvidence(wrapper.inner, plan, projectSkillFiles);
   const verification = verifyBoundModePackRuntime(binding.snapshot, evidence, expected, plan, wrapper.inner);
   return {
     sessionId: wrapper.sessionId,
@@ -1063,9 +1198,14 @@ export async function getGenericModePackStatus(sessionId: string): Promise<Gener
     if (!path) throw new Error(`Pi session not found: ${sessionId}`);
     sessionManager = SessionManager.open(path, undefined);
   }
-  assertNoCourseBinding(sessionManager.getSessionId());
+  await assertNoCourseBinding(sessionManager.getSessionId(), sessionManager);
   const recovery = modePackRecovery(sessionManager);
   const listed = await modePackStore().list(sessionManager.getCwd());
+  const modeEnabled = !recovery.current || startupModeSelectionEnabled(recovery.current.snapshot);
+  if (!modeEnabled) return {
+    runtime: { sessionId, cwd: sessionManager.getCwd(), live: false, busy: false, binding: recovery.current, inheritedBinding: recovery.inherited, verified: false, activeTools: [], expectedTools: [], packageContentHash: recovery.current?.snapshot.packageContentHash ?? null, diagnostic: "MODE_DISABLED_AT_STARTUP" },
+    packs: listed.packs, resources: summarizeInventory(listed.inventory), diagnostics: listed.inventory.diagnostics,
+  };
   const runtimeInventory = recovery.current
     ? await packageInventory(sessionManager.getCwd(), recovery.current.snapshot, snapshotSelection(recovery.current.snapshot))
     : listed.inventory;
@@ -1154,7 +1294,7 @@ function settingsForRebasedSnapshot(
   if (options.preserveMissingOptionalSkills) {
     for (const prior of snapshot.resources) {
       if (prior.kind !== "skill" || prior.required) continue;
-      if (options.retireCourseSkills && isRetiredCourseResource(prior.kind, prior.id)) continue;
+      if (isRetiredLearningSkill(prior.kind, prior.id) || (options.retireCourseSkills && isRetiredCourseResource(prior.kind, prior.id))) continue;
       const replacement = fresh.resources.find((resource) => resource.kind === "skill" && resource.id === prior.id);
       if (!replacement || !replacement.required) skills.set(prior.id, { id: prior.id, enabled: prior.enabled });
     }
@@ -1164,7 +1304,7 @@ function settingsForRebasedSnapshot(
 		const saved = modeSystemPrompt(snapshot);
 		const customized = modePackSystemPromptIsCustomized(snapshot);
 		const archivedDefault = customized === undefined && snapshot.packageContentHash
-			? activePortableModePackageForSnapshot(snapshot)?.definition.systemPrompt.trim()
+			? activePortableModePackageManifestForSnapshot(snapshot)?.definition.systemPrompt.trim()
 			: undefined;
 		// A personal tools/model revision creates a settings envelope even when
 		// the prompt itself was never edited. The committed baseline, rather than
@@ -1193,7 +1333,17 @@ export async function resolveSavedModeSettings(
   createdAt?: string,
   explicitDefinition?: ModePackDefinition,
 ) {
+  assertStartupModeSelection(explicitDefinition ?? snapshot);
   const store = modePackStore();
+  // Project defaults can outlive the Course definition, just like a dormant
+  // session binding. Apply the same authorized built-in Course migration
+  // before attempting a legacy settings-only refresh. The latter would try to
+  // re-enable retired Skills that no longer belong to the Course inventory.
+  if (!explicitDefinition && ((!snapshot.packageContentHash && needsCourseWorkflowSnapshotMigration(snapshot))
+    || snapshot.resources.some(resource => isRetiredLearningSkill(resource.kind, resource.id)))) {
+    const migrated = await store.resolve(snapshot.profileId, cwd, createdAt);
+    return resolveSavedModeSettings(snapshot, patch, cwd, createdAt, migrated.definition);
+  }
   const selection = explicitDefinition
     ? selectionForExplicitModeActivation(explicitDefinition, snapshot, patch)
     : snapshotSelection(snapshot, patch);
@@ -1211,7 +1361,7 @@ export async function resolveSavedModeSettings(
     // and other catalog-backed modes do not lose an omitted local resource.
     const preserveMissingOptionalSkills = !explicitDefinition.packageContentHash;
     const retireCourseSkills = explicitDefinition.instructions.includes(COURSE_WORKFLOW_MIGRATION_MARKER)
-      && needsCourseWorkflowSnapshotMigration(snapshot, snapshot.packageContentHash ? activePortableModePackageForSnapshot(snapshot) : null);
+      && needsCourseWorkflowSnapshotMigration(snapshot, snapshot.packageContentHash ? activePortableModePackageManifestForSnapshot(snapshot) : null);
     const learningWorkflowDefaults = explicitDefinition.instructions.includes(LEARNING_WORKFLOW_CONTROL_MARKER) && needsLearningWorkflowDefaults(snapshot);
     if (retireCourseSkills) for (const resource of snapshot.resources) {
       if (!resource.enabled || isRetiredCourseResource(resource.kind, resource.id)) continue;
@@ -1266,6 +1416,8 @@ export async function resolveSavedModeSettings(
 export async function activateGenericModePack(
   options: ActivateGenericModePackOptions,
 ): Promise<ActivateGenericModePackResult> {
+  const startupDefinition = modePackStore().getCustom(options.modePackId);
+  assertStartupModeSelection(startupDefinition ?? options.modePackId);
   if (!options.idempotencyKey.trim()) throw new Error("Mode Pack activation requires an idempotency key");
   const lease = modePackTransitions.getStore()?.get(options.sessionId);
   if (!lease?.active) return withModePackTransition(options.sessionId, () => activateGenericModePack(options));
@@ -1308,19 +1460,32 @@ export async function activateGenericModePack(
       throw new Error("The active Mode Pack snapshot changed before this activation.");
     }
     const savedSettings = [...recovery.history].reverse().find((item) => item.snapshot.profileId === options.modePackId && hasSessionSettings(item.snapshot));
-    const source = settingsPatch ? recovery.current : savedSettings;
+    let source = settingsPatch ? recovery.current : savedSettings;
     if (settingsPatch && source?.snapshot.profileId !== options.modePackId) throw new Error("Settings must target the current mode");
     // Resolve selection before dependency installation. A restore and a settings
     // revision use the same identity as the later inventory/runtime plan.
     // A settings revision is an ordinary revision of the active immutable
     // binding. It must not discover a newer definition with the same ID:
     // import/update adoption happens only on an explicit mode activation.
-    const target = settingsPatch
+    let target = settingsPatch
       ? undefined
       : await modePackStore().migrateLearningWorkflowDefinition(options.modePackId, manager.getCwd())
         ?? (options.modePackId === "coding"
           ? bundledCodeModePackage().definition
           : (await inspectModePackInventory(manager.getCwd())).builtinPacks[options.modePackId]);
+    if (!settingsPatch && options.modePackId === "custom.ohmygame") {
+      const owned = await readOhMyGameOwnerBindings(getAgentDir(), options.sessionId);
+      const pins = new Set(owned.filter((binding) => binding.profileId === options.modePackId).map((binding) => binding.packageContentHash));
+      if (pins.size > 1) throw new Error("This OhMyGame session has conversations pinned to multiple packages; its project history needs recovery");
+      const [pin] = pins;
+      if (pin && pin !== target?.packageContentHash) {
+        const historical = [...recovery.history].reverse().find((binding) =>
+          binding.snapshot.profileId === options.modePackId && binding.snapshot.packageContentHash === pin);
+        if (!historical) throw new Error("This OhMyGame session is missing the saved mode snapshot for its project conversations");
+        source = historical;
+        target = undefined;
+      }
+    }
     if (!source && !target) throw new Error(`Unknown Mode Pack: ${options.modePackId}`);
     const selection = settingsPatch
       ? snapshotSelection(source!.snapshot, settingsPatch)
@@ -1331,7 +1496,7 @@ export async function activateGenericModePack(
       ? source!.snapshot.packageContentHash
       : target?.packageContentHash ?? source?.snapshot.packageContentHash;
     if (packageHash) {
-      const archive = activePortableModePackage(packageHash);
+      const archive = activePortableModePackageManifestForSnapshot({ profileId: target?.modePackId ?? source?.snapshot.profileId ?? "", packageContentHash: packageHash });
       if (!archive) throw new Error(`Portable Mode Package is unavailable: ${packageHash}`);
       // All fallible package work precedes candidate replacement and binding.
       await ensurePortableModePackageInstalled(archive, selection);
@@ -1460,8 +1625,9 @@ export async function initializeModePackProjectCapability<T>(options: {
     if (!current || current.snapshot.resourceSnapshotId !== options.expectedSnapshotId) {
       throw new Error("Spec Kit request belongs to a stale Mode Pack snapshot");
     }
+    assertStartupModeSelection(current.snapshot);
     const archive = current.snapshot.packageContentHash
-      ? activePortableModePackageForSnapshot(current.snapshot)
+      ? activePortableModePackageManifestForSnapshot(current.snapshot)
       : null;
     if (!archive?.projectCapabilities.includes(options.capability)) {
       throw new Error("Spec Kit is not enabled by the active Mode Pack");
@@ -1480,21 +1646,26 @@ export async function initializeModePackProjectCapability<T>(options: {
 export async function createGenericModePackSession(
   cwd: string,
   modePackId: string,
+  initialSettings?: ModePackSettingsPatch,
 ): Promise<{ session: Base.AgentSessionWrapper; realSessionId: string; binding: ModePackSessionBinding }> {
-  const initial = await Base.startRpcSession(`__mode_pack_new__${randomUUID()}`, "", cwd, {});
-  try {
-    const activated = await activateGenericModePack({
-      sessionId: initial.realSessionId,
-      modePackId,
-      expectedSnapshotId: null,
-      idempotencyKey: randomUUID(),
-    });
-    const session = Base.getRpcSession(initial.realSessionId);
-    if (!session?.isAlive()) throw new Error("Activated Mode Pack session is not registered");
-    return { session, realSessionId: initial.realSessionId, binding: activated.binding };
-  } catch (error) {
-    const session = Base.getRpcSession(initial.realSessionId);
-    if (session) await shutdownFailedModePackCandidate("initial activation", () => session.shutdown());
-    throw error;
+  assertStartupModeSelection(modePackStore().getCustom(modePackId) ?? modePackId);
+  const target = await modePackStore().migrateLearningWorkflowDefinition(modePackId, cwd)
+    ?? (modePackId === "coding" ? bundledCodeModePackage().definition : (await inspectModePackInventory(cwd)).builtinPacks[modePackId]);
+  const selection = target ? modePackDefinitionSelection(target) : undefined;
+  if (target?.packageContentHash) {
+    const archive = activePortableModePackageManifestForSnapshot({ profileId: target.modePackId, packageContentHash: target.packageContentHash });
+    if (!archive) throw new Error(`Portable Mode Package is unavailable: ${target.packageContentHash}`);
+    await ensurePortableModePackageInstalled(archive, modePackDefinitionSelection(target));
   }
+  const resolved = await modePackStore().resolve(modePackId, cwd, undefined, selection);
+  const snapshot = initialSettings && Object.keys(initialSettings).length
+    ? reviseModePackSettings(resolved.snapshot, parseModePackSettingsPatch(initialSettings), resolved.inventory.catalog)
+    : resolved.snapshot;
+  const sessionId = createPersistedGenericSession(cwd, resolved.definition.title, snapshot);
+  const sessionFile = await resolveSessionPath(sessionId);
+  if (!sessionFile) throw new Error("New Mode Pack session was not persisted");
+  const started = await startPersistedModePackSession(sessionId, sessionFile);
+  const binding = modePackRecovery(started.session.inner.sessionManager).current;
+  if (!binding) throw new Error("New Mode Pack session lost its durable binding");
+  return { ...started, binding };
 }

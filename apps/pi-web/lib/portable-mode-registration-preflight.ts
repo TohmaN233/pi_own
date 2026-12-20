@@ -5,10 +5,17 @@ import { basename, dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import type { PortableModePackage } from "../../../packages/mode-pack-host/src/index.ts";
 import { PortableModeImportConflictError } from "./portable-mode-import-preflight";
-import { portableModePackageDirectory, portableModeTemporaryDirectory } from "./portable-mode-pack-registry";
+import { portableModePackageDirectory, portableModePackageSummaryStats, portableModeTemporaryDirectory } from "./portable-mode-pack-registry";
 
 const execFileAsync = promisify(execFile);
 const PROBE_PREFIX = "PI_OWN_REGISTRATION_PROBE:";
+
+/** A probe verifies the packaged files from a fresh process. Bound its time by
+ * the actual payload, rather than treating a many-file mode like a tiny plugin. */
+export function portableRegistrationProbeTimeoutMs(archive: Pick<PortableModePackage, "files">): number {
+  const { fileCount, totalBytes } = portableModePackageSummaryStats(archive);
+  return Math.min(600_000, 45_000 + fileCount * 2 + Math.ceil(totalBytes / (16 * 1024 * 1024)) * 1_000);
+}
 
 function probeScriptPath(): string {
   const candidates = [
@@ -42,6 +49,7 @@ export async function preflightPortablePublicRegistrations(
   const packageRoot = dirname(portableModePackageDirectory(archive.packageContentHash));
   const sharedRuntimeRoot = join(dirname(packageRoot), "r");
   const links: string[] = [];
+  const timeout = portableRegistrationProbeTimeoutMs(archive);
   mkdirSync(scopedModePacks, { recursive: true });
   try {
     for (const [name, source] of [["packages", packageRoot], ["r", sharedRuntimeRoot]] as const) {
@@ -56,7 +64,7 @@ export async function preflightPortablePublicRegistrations(
     const { stdout, stderr } = await execFileAsync(process.execPath, [script, portableModePackageDirectory(archive.packageContentHash), cwd, scope, JSON.stringify(overrides)], {
       cwd: dirname(script),
       env: { ...process.env, PI_CODING_AGENT_DIR: agentDir, PI_LEARNING_HARNESS_DIR: join(agentDir, "harness") },
-      timeout: 45_000,
+      timeout,
       maxBuffer: 1024 * 1024,
       windowsHide: true,
     });
@@ -66,7 +74,9 @@ export async function preflightPortablePublicRegistrations(
     if (!Array.isArray(result.registrations) || !Array.isArray(result.qualified)) throw new Error("Registration probe result is malformed");
     console.info("[mode-pack] public registration preflight passed", { moduleId, extensions: result.registrations.length, qualified: result.qualified.length });
   } catch (error) {
-    const diagnostic = error instanceof Error ? error.message : String(error);
+    const detail = error as { killed?: unknown; signal?: unknown } | null;
+    const diagnostic = detail?.killed ? `Registration probe exceeded its ${timeout} ms verification deadline: ${error instanceof Error ? error.message : String(error)}`
+      : error instanceof Error ? error.message : String(error);
     throw new PortableModeImportConflictError([{ kind: "public-registration", moduleId, diagnostic }]);
   } finally {
     for (const link of links.reverse()) {

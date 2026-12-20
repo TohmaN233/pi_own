@@ -1,5 +1,5 @@
 import process from "node:process";
-import { LearningHarness } from "../packages/learning-harness/src/index.ts";
+import { assertStudyWorkerPackageAvailable, createStudyWorkerSessionEligibility, studyWorkerAgentDirectory, studyWorkerStartupConfig } from "./study-worker-admission.mjs";
 import {
 	createNativeWindowsCellAdapters,
 	createNativeWindowsNodeAdapter,
@@ -82,7 +82,11 @@ function reportError(error, fallback) {
 }
 
 async function main() {
+	const startup = studyWorkerStartupConfig();
+	assertStudyWorkerPackageAvailable(studyWorkerAgentDirectory(), startup);
 	const options = parseArguments(process.argv.slice(2));
+	const { LearningHarness } = await import("../packages/learning-harness/src/index.ts");
+	const canStartSession = createStudyWorkerSessionEligibility(studyWorkerAgentDirectory(), startup);
 	const harness = new LearningHarness({ databasePath: options.databasePath });
 	try {
 		const coordinator = harness.createStudyExecutionCoordinator({
@@ -92,6 +96,7 @@ async function main() {
 			...createNativeWindowsCellAdapters({ runRootDirectory: options.runRootDirectory, cpuRatePercent: 100 }),
 			],
 			artifactDirectory: options.artifactDirectory,
+			canStartJob: job => canStartSession(job.sessionId),
 		});
 		if (options.workerIdentity) coordinator.activateDetachedWorker(options.workerIdentity);
 		let fenceFailure = null;

@@ -3,6 +3,7 @@ import { Suspense, useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { projectAction, readProjects, type ProjectDirectoryState } from "@/lib/project-workspaces-client";
+import { deleteSessionRequest } from "@/lib/session-delete-client";
 import styles from "@/components/projects/Projects.module.css";
 
 function ProjectDirectory() {
@@ -13,6 +14,7 @@ function ProjectDirectory() {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [form, setForm] = useState<"project" | "conversation" | null>(null);
   const [title, setTitle] = useState("");
   const [cwd, setCwd] = useState("");
@@ -30,7 +32,7 @@ function ProjectDirectory() {
     finally { setBusy(false); }
   }
   function showForm(next: "project" | "conversation") { setForm(next); setTitle(""); setSource(""); setCwd(project?.cwd ?? data?.conversations[0]?.cwd ?? ""); setRequestId(crypto.randomUUID()); }
-  function selectProject(id: string) { setForm(null); setSource(""); router.push(id ? `/projects?project=${encodeURIComponent(id)}` : "/projects"); }
+  function selectProject(id: string) { setForm(null); setSource(""); setConfirmDeleteId(null); router.push(id ? `/projects?project=${encodeURIComponent(id)}` : "/projects"); }
   return <main className={styles.page}>
     <header className={styles.header}><Link href="/">← 返回 Pi</Link><h1>项目与对话</h1><Link href={independentHref}>新建独立对话</Link><button onClick={() => showForm("project")}>新建项目</button><a href="/course-builder">新建课程</a></header>
     <div className={styles.layout}>
@@ -58,7 +60,21 @@ function ProjectDirectory() {
             <div className={styles.row}><select aria-label="项目默认设置来源" value={source} onChange={(event) => setSource(event.target.value)}><option value="">选择项目中的对话…</option>{conversations.map((item) => <option key={item.id} value={item.id}>{item.title}</option>)}</select><button disabled={busy || !source} onClick={() => void perform(async () => { await projectAction({ action: "save_defaults", projectId: project.id, sessionId: source, expectedRevision: project.revision }); await refresh(); setNotice("已保存项目默认设置，后续新对话将继承。"); })}>保存为项目默认</button></div>
           </details>}
           <ul className={styles.list}>{conversations.map((item) => <li className={styles.conversation} key={item.id}><div><a href={item.href}>{item.title}</a><span className={styles.muted}>{item.messageCount === 0 ? "尚未开始" : `${item.messageCount} 条消息`} · {new Date(item.modified).toLocaleString()}</span></div>
-            {!item.student && !project?.courseProjectId && <select aria-label={`整理对话：${item.title}`} value={item.projectId ?? ""} disabled={busy} onChange={(event) => { const projectId = event.target.value || null; void perform(async () => { const result = await projectAction({ action: "move", sessionId: item.id, projectId }); if (result.href) router.push(result.href); else await refresh(); }); }}><option value="">项目外 · 独立对话</option>{data.projects.map((folder) => <option value={folder.id} key={folder.id}>{folder.courseProjectId ? `课程 · ${folder.title}` : folder.title}</option>)}</select>}
+            <div className={styles.conversationActions}>
+              {confirmDeleteId === item.id ? <div className={styles.deleteConfirmation} role="group" aria-label={`确认删除对话：${item.title}`}>
+                <span>删除此对话及其子智能体记录？运行中的任务可能停止，项目资料保留。删除后无法撤销。</span>
+                <div className={styles.row}><button type="button" disabled={busy} onClick={() => void perform(async () => {
+                  await deleteSessionRequest(item.id);
+                  setConfirmDeleteId(null);
+                  setData((previous) => previous ? { ...previous, conversations: previous.conversations.filter((session) => session.id !== item.id) } : previous);
+                  setNotice("对话已删除。");
+                  await refresh();
+                })}>确认删除</button><button type="button" disabled={busy} onClick={() => setConfirmDeleteId(null)}>取消</button></div>
+              </div> : <>
+                {!item.student && !project?.courseProjectId && <select aria-label={`整理对话：${item.title}`} value={item.projectId ?? ""} disabled={busy} onChange={(event) => { const projectId = event.target.value || null; void perform(async () => { const result = await projectAction({ action: "move", sessionId: item.id, projectId }); if (result.href) router.push(result.href); else await refresh(); }); }}><option value="">项目外 · 独立对话</option>{data.projects.map((folder) => <option value={folder.id} key={folder.id}>{folder.courseProjectId ? `课程 · ${folder.title}` : folder.title}</option>)}</select>}
+                <button type="button" aria-label={`删除对话：${item.title}`} disabled={busy} onClick={() => { setError(""); setNotice(""); setConfirmDeleteId(item.id); }}>删除</button>
+              </>}
+            </div>
           </li>)}</ul>
           {!conversations.length && <p className={styles.muted}>{project ? "项目里还没有对话。点击上方按钮开始，项目资料和设置会继续保留。" : "没有独立对话。"}</p>}
         </>}

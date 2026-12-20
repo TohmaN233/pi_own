@@ -12,6 +12,7 @@ import { join } from "node:path";
 import { mkdir } from "node:fs/promises";
 import { importCourseGeneratedAsset } from "./course-builder-generated-assets";
 import { addCourseMaterial, courseMaterialRoots } from "./course-builder-material-library";
+import { ModePackStore } from "./mode-pack-store";
 
 export function getCourseBuilderHost() { return getLearningHarness().courseBuilder; }
 export async function courseBuilderSessionCwd(sessionId: string): Promise<string> {
@@ -46,7 +47,9 @@ export async function createCourseBuilderWorkspace(value: unknown, createdAt: st
   const state = await courseBuilderWorkspaceState(null);
   const existing = state.projectSessions[project.projectId]?.[0];
   if (existing) return existing;
-  const sessionId = createPersistedGenericSession(process.cwd(), `备课 · ${project.title}`);
+  const cwd = process.cwd();
+  const { snapshot } = await new ModePackStore().resolve("course-builder", cwd);
+  const sessionId = createPersistedGenericSession(cwd, `备课 · ${project.title}`, snapshot);
   host.bindSession(sessionId, project.projectId);
   console.info("[course-builder] created course workspace", { sessionId, projectId: project.projectId });
   return sessionId;

@@ -4,10 +4,12 @@ import { WorkspaceFilePreview } from "./WorkspaceFilePreview";
 import type { WorkspacePreviewTarget } from "@/lib/workspace-preview";
 import styles from "./CourseWorkflowTaskControl.module.css";
 import { courseWorkflowStartLabel, courseWorkflowLaunchCanRetry, type CourseWorkflowLaunchRecord } from "@/lib/course-workflow-launch-state";
+import { startAndRefreshCourseWorkflow } from "@/lib/course-workflow-client";
+import { COURSE_REVIEWER_STALE_ERROR } from "@/lib/course-reviewer-recovery";
 
 type ProductAction = import("@/lib/course-workflow-tasks").CourseWorkflowProductAction;
 export type CourseWorkflowLaunch = { productAction: ProductAction; task: string; course?: true; assignmentId?: string; lessonId?: string; week?: number; session?: number; materialIds?: string[]; attachmentIds?: string[]; baselineTaskId?: string };
-export type CourseWorkflowTaskControlHandle = { launch: (input: CourseWorkflowLaunch) => Promise<void> };
+export type CourseWorkflowTaskControlHandle = { launch: (input: CourseWorkflowLaunch) => Promise<void>; clearResolvedReviewerError: () => void };
 type Task = CourseWorkflowLaunchRecord & { taskId: string; workflowId: string; productAction?: ProductAction; product?: string; operation?: string; kind: string; target: { course?: true; assignmentId?: string; lessonId?: string; week?: number; session?: number }; week?: number; session?: number;
   materialIds: string[]; attachmentIds?: string[]; task: string; workspace: string; createdAt: string };
 type Catalog = { workflow: { id?: string; ready: boolean; disabledReason: string | null }; products: { id: ProductAction; title: string; kind: string; scope: string; ready: boolean; disabledReason: string | null }[];
@@ -31,8 +33,8 @@ async function request<T>(sessionId: string, args?: Record<string,unknown>, task
   return body as T;
 }
 
-export function CourseWorkflowTaskControl({ sessionId, controlRef, onRefresh, additionalRequirements = "" }: {
-  sessionId: string; controlRef: React.Ref<CourseWorkflowTaskControlHandle>; onRefresh: () => Promise<unknown>; additionalRequirements?: string;
+export function CourseWorkflowTaskControl({ sessionId, controlRef, onRefresh, onReviewerBindingStale, additionalRequirements = "" }: {
+  sessionId: string; controlRef: React.Ref<CourseWorkflowTaskControlHandle>; onRefresh: () => Promise<unknown>; additionalRequirements?: string; onReviewerBindingStale?: () => void;
 }) {
   const completed = useRef(new Set<string>());
   const refreshRef = useRef(onRefresh); refreshRef.current = onRefresh;
@@ -73,17 +75,25 @@ export function CourseWorkflowTaskControl({ sessionId, controlRef, onRefresh, ad
       if (!product?.ready) throw new Error(product?.disabledReason ?? "所选生成内容暂不可用。");
       const task = await request<Task>(sessionId, {action:"prepare", ...input});
       setTaskId(task.taskId);
-      try { await request(sessionId,{action:"run",taskId:task.taskId}); }
-      finally { await loadCatalog(); setStatus(await request<Status>(sessionId,undefined,task.taskId)); }
-      await refreshRef.current();
-    } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); throw cause; }
+      await startAndRefreshCourseWorkflow(() => request(sessionId,{action:"run",taskId:task.taskId}), async () => {
+        await loadCatalog(); setStatus(await request<Status>(sessionId,undefined,task.taskId));
+        await refreshRef.current();
+      });
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : String(cause);
+      setError(message);
+      if (message === COURSE_REVIEWER_STALE_ERROR) onReviewerBindingStale?.();
+      throw cause;
+    }
     finally { setWorking(false); }
-  }, [working, loadCatalog, sessionId]);
-  useImperativeHandle(controlRef, () => ({ launch }), [launch]);
+  }, [working, loadCatalog, sessionId, onReviewerBindingStale]);
+  useImperativeHandle(controlRef, () => ({ launch, clearResolvedReviewerError: () => setError(current => current === COURSE_REVIEWER_STALE_ERROR ? "" : current) }), [launch]);
   const openFile = (path: string) => setPreview({kind:"file",path,cwd:status?.workspace ?? selected?.workspace});
   const availableTasks = catalog?.tasks ?? [];
   const selectedProduct = catalog?.products.find(item => item.id === (selected?.productAction ?? selected?.workflowId))
     ?? catalog?.products.find(item => item.kind === (selected?.product ?? selected?.kind));
+  const interruptedDeck = status?.run?.status === "failed" && selected?.productAction === "course-beamer-deck" && status.files.length === 0
+    && status.run.nodes.some(node => node.id === "activity_055" && node.status === "failed" && !!node.error && typeof node.error === "object" && (node.error as {code?:unknown}).code === "PI_TURN_INCOMPLETE");
   return <div className={styles.control} aria-label="课程生成任务">
     <p className={styles.hint}>各项生成操作使用统一备课流程。已有产物会作为修订基线，完成后保留待教师审阅状态。</p>
     {catalog && !catalog.workflow.ready && <p className={styles.hint}>备课流程：{catalog.workflow.disabledReason}</p>}
@@ -100,9 +110,10 @@ export function CourseWorkflowTaskControl({ sessionId, controlRef, onRefresh, ad
     {status?.runId && status.startState !== "confirmed" && status.startState !== "intent" && status.startState !== "refused" && <p role="alert" className={styles.error}>{courseWorkflowStartLabel(status)}。已保留 Run ID {status.runId}；当前查不到 Run 不证明此前没有执行或产生效果，不能重复启动此任务。</p>}
     {status?.startError && status.startState !== "refused" && <p role="alert" className={styles.error}>{status.startState === "confirmed" ? "已确认此 Run；保留此前启动诊断：" : "启动诊断："}{diagnostic(status.startError)}</p>}
     {selected && status && (!status.runId || courseWorkflowLaunchCanRetry(status)) && <button className={styles.launch} type="button" disabled={working || !catalog?.workflow.ready} onClick={() => void perform(async () => {
-      try { await request(sessionId,{action:"run",taskId}); }
-      finally { await loadCatalog(); setStatus(await request<Status>(sessionId,undefined,taskId)); }
-      await refreshRef.current();
+      await startAndRefreshCourseWorkflow(() => request(sessionId,{action:"run",taskId}), async () => {
+        await loadCatalog(); setStatus(await request<Status>(sessionId,undefined,taskId));
+        await refreshRef.current();
+      });
     })}>{status.runId ? "重试此任务" : "启动此任务"}</button>}
     {status?.startState === "refused" && <details><summary>查看上次启动诊断</summary>
       <p className={styles.error}>启动诊断：{diagnostic(status.startError)}</p>
@@ -116,7 +127,12 @@ export function CourseWorkflowTaskControl({ sessionId, controlRef, onRefresh, ad
       <ul>{status.run.nodes.map(node => <li key={node.id}><code>{node.id}</code> · {label(node.status)}{Boolean(node.error) && <span className={styles.error}> · {diagnostic(node.error)}</span>}</li>)}</ul>
       {status.files.length > 0 && <ul aria-label="此 Run 的产物及凭据核验状态">{status.files.map(file => <li key={file.path}><button type="button" disabled={file.verification === "missing"} onClick={() => openFile(file.path)}>{file.name}</button> <small>{Math.ceil(file.bytes / 1024)} KB · {file.verification === "verified" ? "匹配此 Run 凭据" : file.verification === "modified" ? "已修改" : "文件不存在"}</small>{file.diagnostic && <p className={styles.error}>{file.diagnostic}</p>}</li>)}</ul>}
       {!finished.has(status.run.status) && <button type="button" disabled={working} onClick={() => void perform(async () => {await request(sessionId,{action:"cancel",taskId});setStatus(await request<Status>(sessionId,undefined,taskId));})}>取消此 Run</button>}
-      {status.run.status === "failed" && selected?.target && selectedProduct && <>
+      {interruptedDeck && <button type="button" disabled={working || !catalog?.workflow.ready} onClick={() => void perform(async () => {
+        const resumed = await request<Task>(sessionId,{action:"recover",taskId});
+        await loadCatalog(); setTaskId(resumed.taskId); setStatus(await request<Status>(sessionId,undefined,resumed.taskId));
+        await refreshRef.current();
+      })}>接续中断的课件</button>}
+      {status.run.status === "failed" && !interruptedDeck && selected?.target && selectedProduct && <>
         <p className={styles.hint}>修复会创建新任务，并明确引用当前选中的历史任务产物。Host 会核验保存凭据，不会改写历史 Run。</p>
         <button type="button" disabled={working} onClick={() => void perform(() => launch({productAction:selectedProduct.id,...selected.target,
           materialIds:selected.materialIds,attachmentIds:selected.attachmentIds,baselineTaskId:selected.taskId,

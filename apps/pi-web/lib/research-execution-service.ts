@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { ResearchPlan, ResearchPlanInput } from "../../../packages/study-research-host/src/index.ts";
+import type { ResearchPlanInput } from "../../../packages/study-research-host/src/index.ts";
 import type { StudyCodeCell } from "../../../packages/study-execution-host/src/code-cells.ts";
 import type { ExecutionResourceRequest, ExecutionScopeQuota } from "../../../packages/study-execution-host/src/execution-queue.ts";
 import type {
@@ -23,21 +23,25 @@ type PublicResearchRepair = Omit<ResearchCellRepair, "sessionId" | "contentHash"
 
 function publicScope(scope: ResearchExecutionScope, currentSessionId: string): PublicResearchScope {
 	const { sessionId: _sessionId, contentHash: _contentHash, grantId: _grantId, ...value } = scope;
+	void _sessionId; void _contentHash; void _grantId;
 	return { ...value, usableInCurrentSession: scope.sessionId === currentSessionId };
 }
 
 function publicRun(run: ResearchCellExecutionRecord): PublicResearchRun {
 	const { sessionId: _sessionId, contentHash: _contentHash, grantId: _grantId, ...value } = run;
+	void _sessionId; void _contentHash; void _grantId;
 	return value;
 }
 
 function publicPromotion(promotion: ResearchLearningPromotion): PublicResearchPromotion {
 	const { sessionId: _sessionId, contentHash: _contentHash, ...value } = promotion;
+	void _sessionId; void _contentHash;
 	return value;
 }
 
 function publicRepair(repair: ResearchCellRepair): PublicResearchRepair {
 	const { sessionId: _sessionId, contentHash: _contentHash, ...value } = repair;
+	void _sessionId; void _contentHash;
 	return value;
 }
 

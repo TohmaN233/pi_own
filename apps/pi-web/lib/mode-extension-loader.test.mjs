@@ -1,10 +1,17 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import test from "node:test";
 import { createJiti } from "jiti";
+
+function removePrivateFixture(root) {
+  const local = relative(resolve(tmpdir()), resolve(root));
+  assert.ok(local && !isAbsolute(local) && local !== ".." && !local.startsWith(`..${sep}`));
+  rmSync(root, { recursive: true, force: true });
+}
 
 const {
   chromeDevToolsMcpConfigForExtension,
@@ -19,9 +26,23 @@ const {
   workspaceHistoryApi,
 } = await createJiti(import.meta.url, { tsconfigPaths: true }).import("./mode-extension-loader.ts");
 
+test("detached subagent resolves the actual host peers without requiring the absent unused core export", async () => {
+  const filename = join(import.meta.dirname, "../node_modules/pi-subagents/src/runs/background/runner-aliases.js");
+  const source = transformHostSubagentModule(readFileSync(filename, "utf8"), filename);
+  const adapted = await import(`data:text/javascript;base64,${Buffer.from(source).toString("base64")}`);
+  const root = join(import.meta.dirname, "../node_modules/@earendil-works/pi-coding-agent");
+  const result = adapted.resolveHostPeerAliases(root);
+  assert.deepEqual(result.missing, []);
+  assert.ok(result.aliases["@earendil-works/pi-agent-core"]);
+  assert.equal(result.aliases["@earendil-works/pi-agent-core/node"], undefined);
+  const missing = adapted.resolveHostPeerAliases(join(tmpdir(), "missing-pi-host-fixture")).missing;
+  assert.ok(missing.includes("@earendil-works/pi-agent-core/node"), "unknown hosts must still fail for missing peers");
+  assert.ok(missing.includes("@earendil-works/pi-ai"));
+});
+
 test("Windows workspace snapshots stage long source paths and preserve Git failures", { skip: process.platform !== "win32" }, async (t) => {
   const root = mkdtempSync(join(tmpdir(), "pi-history-longpath-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  t.after(() => removePrivateFixture(root));
   const cwd = join(root, "project");
   const sourceDir = join(cwd, "a".repeat(100), "b".repeat(100), "c".repeat(100));
   mkdirSync(sourceDir, { recursive: true });
@@ -44,7 +65,39 @@ test("Windows workspace snapshots stage long source paths and preserve Git failu
   const files = await adapted.exec("git", ["--git-dir", gitDir, "ls-files"], { cwd });
   assert.match(files.stdout, /long-source-file\.ts/u);
   assert.notEqual((await adapted.exec("git", ["invalid-history-command"], { cwd })).code, 0);
-  assert.equal(workspaceHistoryApi(raw, "linux"), raw);
+  assert.equal((await workspaceHistoryApi(raw, "linux").exec("git", ["--version"], { cwd })).code, 0);
+});
+
+test("workspace history rejects oversized Git candidates before writing any objects", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "pi-history-budget-"));
+  t.after(() => removePrivateFixture(root));
+  const cwd = join(root, "work");
+  const gitDir = join(root, "history.git");
+  mkdirSync(cwd);
+  assert.equal(spawnSync("git", ["init", "--bare", gitDir]).status, 0);
+  const oldLimit = process.env.PI_WORKSPACE_HISTORY_MAX_FILE_BYTES;
+  process.env.PI_WORKSPACE_HISTORY_MAX_FILE_BYTES = "1024";
+  t.after(() => {
+    if (oldLimit === undefined) delete process.env.PI_WORKSPACE_HISTORY_MAX_FILE_BYTES;
+    else process.env.PI_WORKSPACE_HISTORY_MAX_FILE_BYTES = oldLimit;
+  });
+  const gitOptions = ["--git-dir", gitDir, "--work-tree", cwd];
+  const exec = async (command, args, options) => {
+    const result = spawnSync(command, args, { cwd: options.cwd, encoding: "utf8" });
+    if (result.error) throw result.error;
+    return { code: result.status, stdout: result.stdout, stderr: result.stderr, killed: false };
+  };
+  const api = workspaceHistoryApi({ exec });
+  const add = () => api.exec("git", [...gitOptions, "add", "-A", "--", "."], { cwd });
+  const staged = () => exec("git", [...gitOptions, "ls-files"], { cwd });
+  writeFileSync(join(cwd, "font.bin"), Buffer.alloc(2048));
+  writeFileSync(join(cwd, "source.ts"), "export {};");
+  await assert.rejects(add(), /font\.bin \(2048 bytes\)/u);
+  assert.equal((await staged()).stdout, "");
+  assert.match((await exec("git", ["--git-dir", gitDir, "count-objects", "-v"], { cwd })).stdout, /^count: 0$/mu);
+  writeFileSync(join(cwd, ".gitignore"), "font.bin\n");
+  assert.equal((await add()).code, 0);
+  assert.equal((await staged()).stdout.trim(), ".gitignore\nsource.ts");
 });
 
 test("permission extension mutable state is outside its immutable portable runtime", () => {
@@ -100,7 +153,7 @@ export default function permission(pi) {
 test("mode extension adapter gives sessions independent module factories and removes only the LSP listener", async (t) => {
   const root = join(tmpdir(), `pi-own-mode-extension-loader-${Date.now()}`);
   const cwd = join(root, "project"); mkdirSync(cwd, { recursive: true });
-  t.after(() => { delete globalThis.__modePermissionFixture; rmSync(root, { recursive: true, force: true }); });
+  t.after(() => { delete globalThis.__modePermissionFixture; removePrivateFixture(root); });
   const { permission, lsp } = writeIsolationFixtures(root);
   const before = process.listeners("uncaughtException").length;
   const first = await loadModeExtensions([permission, lsp], cwd);
@@ -115,6 +168,44 @@ test("mode extension adapter gives sessions independent module factories and rem
   assert.equal(firstApi.getYoloMode(), false, "configuration belongs to the isolated factory module");
   for (const extension of first.extensions) for (const handler of extension.handlers.get("session_shutdown") ?? []) await handler({ type: "session_shutdown" }, {});
   assert.equal(globalThis.__modePermissionFixture, secondApi, "closing one session must preserve the later session API");
+});
+
+test("plain registered bundled extensions reject same-size relative dependency tampering before SDK execution", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "pi-own-bundled-extension-"));
+  const previous = { agent: process.env.PI_CODING_AGENT_DIR, store: process.env.PI_MODE_PACK_STORE_PATH };
+  process.env.PI_CODING_AGENT_DIR = join(root, "agent"); process.env.PI_MODE_PACK_STORE_PATH = join(root, "store.json");
+  t.after(() => {
+    for (const [key, value] of [["PI_CODING_AGENT_DIR", previous.agent], ["PI_MODE_PACK_STORE_PATH", previous.store]]) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+    removePrivateFixture(root);
+  });
+  const importer = createJiti(import.meta.url, { tsconfigPaths: true });
+  const registry = await importer.import("./portable-mode-pack-registry.ts");
+  const { createStoredPortableModePackage } = await importer.import("../../../packages/mode-pack-host/src/portable-mode-package.ts");
+  const { storedPackage } = await importer.import("../../../packages/mode-pack-host/test/portable-mode-package-fixture.mjs");
+  const entrySource = "import {value} from './dep.ts';export default function(pi){pi.registerCommand('bundled-result',{description:String(value),handler:async()=>{}})}";
+  const original = "export const value=42;", tampered = "export const value=99;";
+  const file = (path, text) => ({ path, bytes: Buffer.byteLength(text), contentHash: `sha256:${createHash("sha256").update(text).digest("hex")}` });
+  const entry = file("plugins/entry.ts", entrySource), dependency = file("plugins/dep.ts", original), base = storedPackage();
+  const archive = createStoredPortableModePackage({ moduleId: "custom.bundled-review", definition: { ...base.definition, modePackId: "custom.bundled-review", components: [
+    { type: "plugin", id: "bundled-review", version: "1.0.0", contentHash: entry.contentHash, required: false, enabled: true },
+  ] }, files: [entry, dependency], resources: [{ kind: "extension", id: "bundled-review", delivery: "system-instruction", contentHash: entry.contentHash, source: { type: "bundled", path: entry.path } }],
+    frontend: { entry: entry.path, assets: [entry] }, projectCapabilities: [], targetPlatform: base.targetPlatform, externalDependencies: [] });
+  const directory = registry.portableModePackageDirectory(archive.packageContentHash), cwd = join(root, "project");
+  mkdirSync(join(directory, "plugins"), { recursive: true }); mkdirSync(cwd);
+  writeFileSync(join(directory, entry.path), entrySource); writeFileSync(join(directory, dependency.path), original);
+  writeFileSync(join(directory, "manifest.json"), JSON.stringify(archive));
+  writeFileSync(process.env.PI_MODE_PACK_STORE_PATH, JSON.stringify({ histories: { [archive.definition.modePackId]: [{ packageContentHash: archive.packageContentHash }] } }));
+  const metadata = registry.readPortableModePackageManifest(archive.packageContentHash), path = join(directory, entry.path);
+  const first = await loadModeExtensions([path], cwd, undefined, undefined, metadata);
+  assert.deepEqual(first.errors, []); assert.equal(first.extensions[0].commands.get("bundled-result").description, "42");
+  writeFileSync(join(directory, dependency.path), tampered);
+  assert.ok(registry.registeredPortableExtensionAtPath(path), "the unchanged entry still validates; it cannot certify its dependencies");
+  await assert.rejects(loadModeExtensions([path], cwd, undefined, undefined, metadata), /file is tampered/u);
+  writeFileSync(join(directory, dependency.path), original);
+  const restored = await loadModeExtensions([path], cwd, undefined, undefined, metadata);
+  assert.deepEqual(restored.errors, []); assert.equal(restored.extensions[0].commands.get("bundled-result").description, "42");
 });
 
 test("selected private runtime dependencies use command-local paths and no ambient MCP config", async (t) => {
@@ -133,7 +224,7 @@ test("selected private runtime dependencies use command-local paths and no ambie
   writeFileSync(mcp, "export default () => {};\n");
   writeFileSync(tsServer, "export {};\n");
   writeFileSync(chrome, "export {};\n");
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  t.after(() => removePrivateFixture(root));
 
   const config = chromeDevToolsMcpConfigForExtension(mcp, cwd);
   assert.deepEqual(Object.keys(config.mcpServers), ["chrome-devtools"]);
@@ -165,7 +256,7 @@ for (const platform of ["win32", "linux"]) test(`${platform} detached runner boo
   const runner = join(root, "subagent-runner.ts");
   const config = join(root, "runner-config.json");
   mkdirSync(root, { recursive: true });
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  t.after(() => removePrivateFixture(root));
   writeFileSync(config, "{}\n");
   writeFileSync(runner, `import { writeFileSync } from "node:fs";
 await fetch("data:text/plain,runner-cleanup");
@@ -194,7 +285,7 @@ const upstreamModules = process.env.PI_MODE_EXTENSION_UPSTREAM_NODE_MODULES;
 test("actual pinned permission and LSP extensions isolate when an upstream fixture is supplied", { skip: !upstreamModules }, async (t) => {
   const root = join(tmpdir(), `pi-own-mode-extension-upstream-${Date.now()}`);
   const cwd = join(root, "project"); mkdirSync(cwd, { recursive: true });
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  t.after(() => removePrivateFixture(root));
   const permission = join(upstreamModules, "pi-permission-system", "src", "index.ts");
   const lsp = join(upstreamModules, "pi-lsp-extension", "src", "index.ts");
   const before = process.listeners("uncaughtException").length;
@@ -215,7 +306,7 @@ test("actual pinned permission and LSP extensions isolate when an upstream fixtu
 test("current Host subagent engine compiles the selected permission and detached dispatch adapters", { skip: !upstreamModules }, async (t) => {
   const root = join(tmpdir(), `pi-own-mode-extension-subagents-${Date.now()}`);
   const cwd = join(root, "project"); mkdirSync(cwd, { recursive: true });
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  t.after(() => removePrivateFixture(root));
   const permission = join(upstreamModules, "pi-permission-system", "src", "index.ts");
   const { DefaultResourceLoader } = await import("@earendil-works/pi-coding-agent");
   const loader = new DefaultResourceLoader({ cwd, agentDir: join(root, "agent"), noExtensions: true, noSkills: true, noContextFiles: true,
@@ -233,7 +324,7 @@ test("scoped foreground and detached child codemode retains the parent's model A
   const dispatch = join(import.meta.dirname, "../node_modules/pi-subagents/src/runs/background/async-execution.js");
   const source = readFileSync(child, "utf8");
   const scoped = transformHostSubagentModule(source, child, undefined, "study-research.study");
-  assert.match(scoped, /factory: createCodemodeExtension\(\{ models: false \}\)/u);
+  assert.match(scoped, /createCodemodeExtension\(\{ models: false \}\)/u);
   assert.equal(transformHostSubagentModule(source, child, undefined, "coding"), source);
   const background = transformHostSubagentModule(readFileSync(dispatch, "utf8"), dispatch, undefined, "study-research.study");
   assert.match(background, /--import/u);

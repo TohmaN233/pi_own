@@ -172,6 +172,33 @@ export {
 } from "./core/extensions/index.ts";
 // Footer data provider (git branch + extension statuses - data not otherwise available to extensions)
 export type { ReadonlyFooterDataProvider } from "./core/footer-data-provider.ts";
+export {
+	createHarnessEvolutionExtension,
+	type HarnessEvolutionContext,
+	type HarnessEvolutionHost,
+	type HarnessEvolutionOptions,
+} from "./core/harness-evolution/extension.ts";
+export { evolutionScopeMatches, renderEvolutionGuidance } from "./core/harness-evolution/guidance.ts";
+export { EvolutionStore, evolutionScopeKey, hashEvolutionValue } from "./core/harness-evolution/store.ts";
+export type {
+	EvolutionCandidate,
+	EvolutionCandidateInput,
+	EvolutionContext,
+	EvolutionDimension,
+	EvolutionEvaluation,
+	EvolutionEvaluationCase,
+	EvolutionEvaluationInput,
+	EvolutionObservation,
+	EvolutionObservationInput,
+	EvolutionScope,
+	EvolutionSignal,
+	EvolutionSignalInput,
+	EvolutionSignalKind,
+	EvolutionSignalResolution,
+	EvolutionSignalResolutionInput,
+	EvolutionSnapshot,
+	EvolutionTrialResult,
+} from "./core/harness-evolution/types.ts";
 export { convertToLlm } from "./core/messages.ts";
 export { ModelRegistry } from "./core/model-registry.ts";
 export {

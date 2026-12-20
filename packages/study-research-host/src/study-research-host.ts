@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { contentHash, sha256Hex, stableStringify } from "../../harness-core/src/index.ts";
+import { StudyLearningHost } from "./study-learning.ts";
 import type {
 	FrozenCheckTarget,
 	FrozenLearningTaskAuthorization,
@@ -275,6 +276,7 @@ export function scientificResultHash(
  * It deliberately has no process, filesystem, or user-event authentication implementation.
  */
 export class StudyResearchHost {
+	readonly learning: StudyLearningHost;
 	private readonly database: DatabaseSync;
 	private readonly clock: () => Date;
 	private transactionSequence = 0;
@@ -455,6 +457,21 @@ export class StudyResearchHost {
 		this.ensureRelationColumn("source_hash", "TEXT");
 		this.ensureRelationColumn("stale", "INTEGER NOT NULL DEFAULT 0");
 		this.ensureRelationColumn("requires_review", "INTEGER NOT NULL DEFAULT 1");
+		this.learning = new StudyLearningHost(
+			database,
+			(scope) => this.assertScope(scope),
+			(scope, evidence) => {
+				return !!this.database
+					.prepare(
+						`SELECT 1 FROM pi_study_research_source_version AS v
+				 JOIN pi_study_research_chunk AS c ON c.project_id = v.project_id AND c.source_id = v.source_id AND c.source_hash = v.content_hash
+				 WHERE v.project_id = ? AND v.source_id = ? AND v.content_hash = ? AND v.is_current = 1
+				 ORDER BY c.ordinal LIMIT 1 OFFSET ?`,
+					)
+					.get(scope.projectId, evidence.sourceId, evidence.sourceHash, evidence.offset);
+			},
+			this.clock,
+		);
 	}
 
 	bindSession(projectId: string, sessionId: string, phase: StudyPhase = "study"): PhaseBinding {

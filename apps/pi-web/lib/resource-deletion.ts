@@ -3,7 +3,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from "node:pat
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { ModePackStore, definitionToDraft, modePackDefinitionSelection } from "./mode-pack-store";
 import { composePortableModePackage } from "./portable-mode-pack-service";
-import { forgetUninstalledBuiltinArchives, installedPortableModePackageManifests, portableModePackageDirectory } from "./portable-mode-pack-registry";
+import { forgetPortableModePackageIndexes, forgetUninstalledBuiltinArchives, installedPortableModePackageManifests, portableModePackageDirectory } from "./portable-mode-pack-registry";
 import { portablePackageRuntimeDirectory } from "./portable-mode-package-install";
 import { inspectModePackInventory } from "./mode-pack-inventory";
 import { loadSkillsWithInstallInfo } from "./skills-service";
@@ -75,6 +75,7 @@ export async function purgeResourceArchives(resources: Resource[]): Promise<stri
   recordResourceUninstall(hashes, resources.map(key));
   await store.forgetUninstalledArchives(hashes);
   forgetUninstalledBuiltinArchives(hashes);
+  forgetPortableModePackageIndexes(hashes);
   const root = join(getAgentDir(), "mode-packs");
   for (const archive of retired) removeResourceFiles(portableModePackageDirectory(archive.packageContentHash), [join(root, "packages")]);
   for (const directory of runtimes) if (!currentRuntimes.has(directory) && existsSync(directory)) removeResourceFiles(directory, [root]);

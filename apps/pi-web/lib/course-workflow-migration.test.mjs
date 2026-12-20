@@ -26,6 +26,35 @@ test("conditional production migration upgrades marker-v1 defaults and preserves
   assert.equal(migration.courseWorkflowRetirementDraft({ ...previous, systemPrompt: "My personal teacher prompt." }, COURSE_BUILDER_DRAFT).systemPrompt, "My personal teacher prompt.");
 });
 
+test("legacy learning Skill retirement preserves unrelated custom choices", { concurrency: false }, async t => {
+  const fixture = isolate(t);
+  const current = await fixture.store.resolve("course-builder", fixture.cwd);
+  const retired = { kind: "skill", id: "education.feynman-teach-back", version: "1", contentHash: contentHash({ legacy: true }) };
+  const descriptors = current.inventory.resources.map(({ kind, id, version, contentHash, delivery }) => ({ kind, id, version, contentHash, ...(delivery ? { delivery } : {}) }));
+  const catalog = new ResourceCatalog([...descriptors, retired]);
+  const { contentHash: ignored, ...base } = current.definition;
+  const draft = { ...base, modePackId: "custom.legacy-learning", revision: 1,
+    systemPrompt: "Keep my personal instructions", tools: ["read"],
+    components: [...base.components.map(({ version, contentHash, ...item }) => item),
+      { type: "skill", id: retired.id, required: true, enabled: true },
+      { type: "skill", id: "shared.personal-skill-builder", required: false, enabled: true }] };
+  const definition = compileModePackDraft(draft, catalog);
+  const snapshot = resolveModePackSnapshot({ pack: definition, catalog, courseVersionId: null });
+  saveDefinition(fixture.storePath, definition);
+  const migrated = await fixture.store.resolve(definition.modePackId, fixture.cwd);
+  assert.equal(migrated.definition.revision, 2);
+  assert.equal(migrated.definition.systemPrompt, draft.systemPrompt);
+  assert.deepEqual(migrated.definition.tools, draft.tools);
+  assert.ok(!migrated.definition.components.some(item => item.id === retired.id));
+  assert.ok(migrated.definition.components.some(item => item.id === "shared.personal-skill-builder"));
+  const { resolveSavedModeSettings } = await jiti.import("./rpc-manager.ts");
+  const rebound = await resolveSavedModeSettings(snapshot, undefined, fixture.cwd);
+  assert.ok(!rebound.snapshot.resources.some(item => item.id === retired.id));
+  assert.deepEqual(rebound.snapshot.tools, snapshot.tools);
+  assert.ok(rebound.snapshot.resources.some(item => item.id === "shared.personal-skill-builder"));
+  assert.deepEqual(snapshot.resources.find(item => item.id === retired.id).id, retired.id, "historical snapshot remains immutable");
+});
+
 function isolate(t) {
   const root = mkdtempSync(join(tmpdir(), "pi-course-retirement-")), cwd = join(root, "project"), skills = join(root, "skills"), storePath = join(root, "mode-packs.json");
   mkdirSync(cwd); cpSync(new URL("../../../skills/", import.meta.url), skills, { recursive: true });
@@ -50,7 +79,10 @@ function saveDefinition(path, definition, peers = []) {
 async function legacy(fixture, personal = false, extra = false) {
   const fresh = await fixture.store.resolve("course-builder", fixture.cwd);
   const retired = { kind: "skill", id: "teacher.course-planning-beamer", version: "1", contentHash: contentHash({ legacy: true }), instructions: ["Retired course production instructions."] };
-  const descriptors = [...fresh.inventory.resources.map(({ kind, id, version, contentHash, delivery }) => ({ kind, id, version, contentHash, ...(delivery ? { delivery } : {}) })), retired];
+  const legacySkills = ["education.lesson-blueprint", "education.feynman-teach-back"].map(id => ({
+    kind: "skill", id, version: "1", contentHash: contentHash({ legacy: id }), instructions: ["Historical learning Skill fixture."]
+  }));
+  const descriptors = [...fresh.inventory.resources.map(({ kind, id, version, contentHash, delivery }) => ({ kind, id, version, contentHash, ...(delivery ? { delivery } : {}) })), retired, ...legacySkills];
   if (extra) descriptors.push({ kind: "skill", id: "test.unrelated-required", version: "1", contentHash: contentHash({ unrelated: true }) });
   const catalog = new ResourceCatalog(descriptors);
   const draft = { ...COURSE_BUILDER_DRAFT, revision: legacyDefault.revision, instructions: [], systemPrompt: personal ? "Keep my carefully customized teacher prompt." : legacyDefault.systemPrompt,
@@ -73,7 +105,7 @@ test("Course default retirement adopts scoped prompt, preserves personal definit
   assert.equal(current.definition.systemPrompt, COURSE_BUILDER_DRAFT.systemPrompt);
   assert.ok(current.definition.instructions.includes(migration.COURSE_WORKFLOW_MIGRATION_MARKER));
   assert.ok(!current.definition.components.some(item => migration.isRetiredCourseResource(item.type, item.id)));
-  assert.ok(current.inventory.catalog.get("skill", "education.lesson-blueprint"), "learner Skill remains available");
+  assert.equal(current.inventory.catalog.get("skill", "education.lesson-blueprint"), undefined, "retired learning Skill is absent from the live catalog");
   assert.deepEqual(old.definition, frozen, "previous definition is immutable");
   assert.equal((await fixture.store.resolve("course-builder", fixture.cwd)).definition.contentHash, current.definition.contentHash, "migration is idempotent");
   const { resolveSavedModeSettings } = await jiti.import("./rpc-manager.ts");
@@ -89,6 +121,32 @@ test("Course default retirement adopts scoped prompt, preserves personal definit
   const refreshed = await fixture.store.resolve("course-builder", fixture.cwd);
   assert.equal(refreshed.definition.revision, customized.definition.revision + 1, "retained local personal Skills continue to refresh after migration");
   assert.equal(refreshed.definition.systemPrompt, personal.definition.systemPrompt);
+});
+
+test("legacy project defaults migrate when resolving a new Course conversation under course-only startup", { concurrency: false }, async t => {
+  const fixture = isolate(t), old = await legacy(fixture);
+  const { reviseModePackSettings } = await jiti.import("../../../packages/profile-resource-host/src/index.ts");
+  const saved = reviseModePackSettings(old.snapshot, { provider: "openai-codex", model: "gpt-5.6-terra", systemPrompt: "Keep the teacher's personal course instructions.", skills: [{ id: "education.feynman-teach-back", enabled: true }] }, old.catalog);
+  const original = structuredClone(saved);
+  const { parseStartupConfig } = await jiti.import("./startup-config.ts");
+  const previousStartup = globalThis.__piStartupConfig;
+  globalThis.__piStartupConfig = parseStartupConfig("course-builder");
+  t.after(() => { globalThis.__piStartupConfig = previousStartup; });
+  rmSync(join(fixture.skills, "course-planning-beamer"), { recursive: true });
+  const { resolveSavedModeSettings } = await jiti.import("./rpc-manager.ts");
+  const result = await resolveSavedModeSettings(saved, undefined, fixture.cwd);
+  assert.equal(result.snapshot.provider, saved.provider);
+  assert.equal(result.snapshot.model, saved.model);
+  assert.equal(result.snapshot.instructions[2], saved.instructions[2]);
+  assert.ok(result.snapshot.resources.some(item => item.id === "pi-caw" && item.enabled));
+  assert.ok(!result.snapshot.resources.some(item => migration.isRetiredCourseResource(item.kind, item.id)));
+  globalThis.__piStartupConfig = parseStartupConfig("all");
+  const allModes = await resolveSavedModeSettings(saved, undefined, fixture.cwd);
+  assert.deepEqual(allModes.snapshot.resources, result.snapshot.resources, "startup selection must not change migrated Course resources");
+  assert.deepEqual(allModes.snapshot.tools, result.snapshot.tools);
+  assert.equal(allModes.snapshot.instructions[2], result.snapshot.instructions[2]);
+  assert.equal(allModes.snapshot.model, result.snapshot.model);
+  assert.deepEqual(saved, original, "project defaults remain unchanged");
 });
 
 test("Course retirement does not hide an unrelated missing required resource", { concurrency: false }, async t => {
@@ -147,6 +205,9 @@ test("dormant Course restart appends a verified migrated binding and preserves c
   t.after(() => { globalThis.fetch = originalFetch; });
   const restarted = await rpc.startRpcSession(sid, path, undefined), status = await rpc.getGenericModePackStatus(sid);
   assert.equal(restarted.realSessionId, sid); assert.equal(status.runtime.verified, true);
+  const readiness = { session_id: sid, ready: false };
+  restarted.session.inner.resourceLoader.eventBus.emit("pi-caw:host-readiness", readiness);
+  assert.equal(readiness.ready, true, "CAW must complete session initialization, not merely register its tool");
   assert.ok(readFileSync(path, "utf8").startsWith(before), "historical JSONL is retained byte-for-byte");
   const migrated = status.runtime.binding.snapshot;
   assert.notEqual(migrated.resourceSnapshotId, old.snapshot.resourceSnapshotId);

@@ -58,10 +58,14 @@ export function courseWorkflowRetirementDraft(definition: ModePackDefinition, de
   if (!defaults.instructions.includes(COURSE_WORKFLOW_MIGRATION_MARKER))
     throw new Error("Course Workflow default definition has no Skill retirement migration marker");
   const { contentHash: _hash, ...draft } = definition;
+  void _hash;
   return {
     ...draft, revision: definition.revision + 1,
     components: definition.components.filter(component => !isRetiredCourseResource(component.type, component.id))
-      .map(({ version: _version, contentHash: _contentHash, ...component }) => component),
+      .map(({ version: _version, contentHash: _contentHash, ...component }) => {
+        void _version; void _contentHash;
+        return component;
+      }),
     systemPrompt: isKnownLegacyCourseDefaultPrompt(definition.systemPrompt) ? defaults.systemPrompt : definition.systemPrompt,
     instructions: [...new Set([...definition.instructions, COURSE_WORKFLOW_MIGRATION_MARKER, COURSE_PRODUCTION_MIGRATION_MARKER])],
   };

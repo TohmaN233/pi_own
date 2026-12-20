@@ -97,6 +97,7 @@ export async function dispatchCourseWorkflowLaunch<R extends CourseWorkflowLaunc
       if (absent) {
         // The Run directory was never published. Do not freeze this task.
         const { previousLaunches = [], runId, startState, startIntentAt, startConfirmedAt, startCheckedAt, startError, startLookupError, legacyStartRecord, ...task } = record;
+        void startState; void startConfirmedAt; void startCheckedAt; void startError; void startLookupError; void legacyStartRecord;
         const prior = { runId, startState: "intent" as const, startIntentAt, startError: courseWorkflowStartError(error) };
         Object.assign(record, task, { previousLaunches: [...previousLaunches, prior] });
         delete record.runId; delete record.startState; delete record.startIntentAt; delete record.startConfirmedAt;

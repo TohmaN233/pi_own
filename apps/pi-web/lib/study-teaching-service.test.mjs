@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { mkdtempSync,mkdirSync,rmSync } from 'node:fs';
-import { join,resolve } from 'node:path';
+import { join,resolve,sep } from 'node:path';
 import test from 'node:test';
 import { createJiti } from 'jiti';
 
@@ -8,7 +8,7 @@ test('real Course Builder lesson receives an independent Study copy; browser con
  const parent=resolve('.artifacts/study-research/teaching');mkdirSync(parent,{recursive:true});const root=mkdtempSync(join(parent,'service-'));
  const environment={PI_LEARNING_HARNESS_DIR:join(root,'data'),PI_CODING_AGENT_DIR:join(root,'agent'),PI_MODE_PACK_STORE_PATH:join(root,'packs.json')};const previous=Object.fromEntries(Object.keys(environment).map(k=>[k,process.env[k]]));Object.assign(process.env,environment);
  const fetchBefore=globalThis.fetch;globalThis.fetch=async()=>{throw new Error('No network in teaching fixture');};
- t.after(()=>{globalThis.__piLearningHarness?.close();globalThis.__piLearningHarness=undefined;globalThis.fetch=fetchBefore;for(const [k,v] of Object.entries(previous)){if(v===undefined)delete process.env[k];else process.env[k]=v;}rmSync(root,{recursive:true,force:true});});
+ t.after(()=>{globalThis.__piLearningHarness?.close();globalThis.__piLearningHarness=undefined;globalThis.fetch=fetchBefore;for(const [k,v] of Object.entries(previous)){if(v===undefined)delete process.env[k];else process.env[k]=v;}if(!resolve(root).startsWith(`${parent}${sep}`))throw new Error('Teaching fixture escaped its output root');rmSync(root,{recursive:true,force:true});});
  const jiti=createJiti(import.meta.url,{tsconfigPaths:true});
  const {getLearningHarness}=await jiti.import('./harness-server.ts');
  const {ModePackStore}=await jiti.import('./mode-pack-store.ts');
@@ -17,6 +17,7 @@ test('real Course Builder lesson receives an independent Study copy; browser con
  const {contentHash}=await jiti.import('../../../packages/harness-core/src/index.ts');
  const {transferStudyTeachingCopy,courseStudyCopies,approveCourseStudyCopy,studyTeachingState}=await jiti.import('./study-teaching-service.ts');
  const {POST}=await jiti.import('../app/api/study-research/teaching/route.ts');
+ const {withPortableStartupRoute}=await jiti.import('./startup-route-admission.ts');
  const harness=getLearningHarness(),packs=new ModePackStore(),studySnapshot=(await packs.resolve('study-research.study',root)).snapshot;
  const sessionId=createPersistedGenericSession(root,'Study teaching origin',studySnapshot);harness.projectWorkspaces.create({id:'teaching-study',title:'Study',cwd:root,defaults:studySnapshot,courseProjectId:null});harness.projectWorkspaces.move(sessionId,'teaching-study');
  const {scope,host}=await studyContext(sessionId);
@@ -36,10 +37,11 @@ test('real Course Builder lesson receives an independent Study copy; browser con
  await assert.rejects(transferStudyTeachingCopy({...input,lessonPlanId:'fake-lesson'}),/lesson|Lesson/);
  await assert.rejects(transferStudyTeachingCopy({...input,session:2}),/slot|session|lesson/i);
  await assert.rejects(transferStudyTeachingCopy({...input,expectedCourseRevision:1}),/revision changed/);
- const copied=await transferStudyTeachingCopy(input);assert.equal(copied.replay,false);assert.equal((await transferStudyTeachingCopy(input)).replay,true);
+ const scoped=await withPortableStartupRoute('study-research',()=>POST(new Request('http://127.0.0.1:30141/api/study-research/teaching',{method:'POST',headers:{'host':'127.0.0.1:30141','origin':'http://127.0.0.1:30141','content-type':'application/json','sec-fetch-site':'same-origin','sec-fetch-mode':'cors'},body:JSON.stringify(input)})),undefined,sessionId);
+ const copied=await scoped.json();assert.equal(scoped.status,200,JSON.stringify(copied));assert.equal(copied.replay,false);assert.equal((await transferStudyTeachingCopy(input)).replay,true);
  await assert.rejects(transferStudyTeachingCopy({...input,hash:contentHash('other')}),/reused with different/);
  assert.equal((await studyContext(sessionId)).scope.projectId,'teaching-study');assert.equal(harness.courseBuilder.getSnapshotForSession(sessionId),null);
- const state=await courseStudyCopies(courseSessionId),entry=state.copies[0];assert.equal(state.copies.length,1);assert.equal(entry.approved,false);assert.equal(entry.canApprove,true);assert.equal(entry.copy.payload.note.body,note.body);assert.equal(entry.copy.owner.projectId,course.projectId);
+ const state=await courseStudyCopies(courseSessionId),entry=state.copies[0];assert.equal(state.copies.length,1);assert.equal(entry.approved,false);assert.equal(entry.canApprove,true);assert.equal(entry.copy.payload.note.body,note.body);assert.equal(entry.copy.owner.projectId,course.projectId);assert.equal(entry.copy.origin.sessionId,sessionId);
  await assert.rejects(approveCourseStudyCopy({sessionId:courseSessionId,materialId:entry.materialId,copyHash:entry.copy.contentHash,lessonRevision:1,confirmed:false}),/Explicit teacher/);
  await approveCourseStudyCopy({sessionId:courseSessionId,materialId:entry.materialId,copyHash:entry.copy.contentHash,lessonRevision:1,confirmed:true});assert.equal((await courseStudyCopies(courseSessionId)).copies[0].approved,true);
  const outsider=harness.courseBuilder.createProject({...projectInput,courseId:'other'}),outsideSession=createPersistedGenericSession(root,'Other',courseSnapshot);harness.courseBuilder.bindSession(outsideSession,outsider.projectId);

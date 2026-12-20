@@ -1,3 +1,4 @@
+import { startupRouteRefusal } from "@/lib/startup-route-admission";
 import { isApiRequestAllowed } from "@/lib/request-security";
 import { readStudyRequest, studyApiError, studyInteger, studyText } from "@/lib/study-api-request";
 import { importStudyPaperFromUserSelection, importStudySupplementFromUserSelection, readStudyChunks, saveStudyNote, studyWorkspaceState } from "@/lib/study-research-service";
@@ -10,6 +11,8 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 export async function GET(request: Request) {
+  const startupRefusal = startupRouteRefusal("/api/study-research"); if (startupRefusal) return startupRefusal;
+
   if (!isApiRequestAllowed(request)) return Response.json({ error: "Untrusted request" }, { status: 403 });
   try {
     const query = new URL(request.url).searchParams;
@@ -33,6 +36,8 @@ export async function GET(request: Request) {
 
 /** User workspace actions only. Pi tools call scoped services and cannot dispatch this action map. */
 export async function POST(request: Request) {
+  const startupRefusal = startupRouteRefusal("/api/study-research"); if (startupRefusal) return startupRefusal;
+
   if (!isApiRequestAllowed(request)) return Response.json({ error: "Untrusted request" }, { status: 403 });
   try {
     const input = await readStudyRequest(request);

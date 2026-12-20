@@ -1,6 +1,6 @@
 "use client";
 
-import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
+import { type CSSProperties, type FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useI18n } from "@/hooks/useI18n";
 
@@ -17,12 +17,72 @@ interface BrowseResponse {
   error?: string;
 }
 
+interface CreateDirectoryResponse {
+  success?: boolean;
+  path?: string;
+  error?: string;
+}
+
+const panelSurfaceStyle: CSSProperties = {
+  overflow: "hidden",
+  background: "var(--bg)",
+  border: "1px solid var(--border)",
+  borderRadius: 10,
+  boxShadow: "0 8px 32px rgba(0,0,0,0.18)",
+};
+
+const textInputStyle: CSSProperties = {
+  height: 36,
+  padding: "0 10px",
+  border: "1px solid var(--border)",
+  borderRadius: 6,
+  outline: "none",
+  background: "var(--bg-panel)",
+  color: "var(--text)",
+  fontFamily: "var(--font-mono)",
+  fontSize: 12,
+};
+
+const actionButtonStyle: CSSProperties = {
+  padding: "6px 16px",
+  borderRadius: 6,
+  fontSize: 13,
+};
+
+const primaryActionStyle: CSSProperties = {
+  ...actionButtonStyle,
+  border: 0,
+  background: "var(--accent)",
+  color: "var(--accent-contrast)",
+  fontWeight: 600,
+};
+
+const secondaryActionStyle: CSSProperties = {
+  ...actionButtonStyle,
+  border: "1px solid var(--border)",
+  background: "none",
+  color: "var(--text-muted)",
+};
+
 async function loadDirectories(directory: string | undefined, signal: AbortSignal): Promise<BrowseResponse> {
   const query = directory ? `?path=${encodeURIComponent(directory)}` : "";
   const response = await fetch(`/api/cwd/browse${query}`, { signal });
   const data = await response.json() as BrowseResponse;
   if (!response.ok || data.error) throw new Error(data.error ?? `HTTP ${response.status}`);
   return data;
+}
+
+async function createDirectory(parentPath: string, name: string): Promise<string> {
+  const response = await fetch("/api/cwd/browse", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ path: parentPath, name }),
+  });
+  const data = await response.json() as CreateDirectoryResponse;
+  if (!response.ok || data.error || !data.path) {
+    throw new Error(data.error ?? `HTTP ${response.status}`);
+  }
+  return data.path;
 }
 
 function FolderIcon() {
@@ -66,8 +126,17 @@ export function DirectoryPicker({ onCancel, onSelect, initialPath, busy = false,
   const [loadError, setLoadError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const browseRequest = useRef<AbortController | null>(null);
+  const [createOpen, setCreateOpen] = useState(false);
+  const [directoryName, setDirectoryName] = useState("");
+  const [createError, setCreateError] = useState<string | null>(null);
+  const [creating, setCreating] = useState(false);
+  const backdropPressRef = useRef(false);
+  const createBackdropPressRef = useRef(false);
+  const pathInputRef = useRef<HTMLInputElement>(null);
+  const mountedRef = useRef(false);
 
-  const navigateTo = useCallback(async (directory?: string) => {
+  // Resolves to the listed folder's path, or null when it could not be listed.
+  const navigateTo = useCallback(async (directory?: string): Promise<string | null> => {
     browseRequest.current?.abort();
     const request = new AbortController();
     browseRequest.current = request;
@@ -75,17 +144,19 @@ export function DirectoryPicker({ onCancel, onSelect, initialPath, busy = false,
     setLoadError(null);
     try {
       const data = await loadDirectories(directory, request.signal);
-      if (request.signal.aborted) return;
+      if (request.signal.aborted) return null;
       const nextPath = data.path ?? directory ?? "/";
       setCurrentPath(nextPath);
       setParentDirectory(data.parentPath ?? null);
       setPathInput(nextPath);
       setDirectories(data.directories ?? []);
       setDrives(data.drives ?? null);
+      return nextPath;
     } catch (cause) {
-      if (request.signal.aborted) return;
+      if (request.signal.aborted) return null;
       console.error("[directory-picker] browse failed", { directory: directory ?? "drives", error: cause });
       setLoadError(cause instanceof Error ? cause.message : String(cause));
+      return null;
     } finally {
       if (!request.signal.aborted) setLoading(false);
     }
@@ -97,14 +168,67 @@ export function DirectoryPicker({ onCancel, onSelect, initialPath, busy = false,
     return () => browseRequest.current?.abort();
   }, [initialPath, navigateTo]);
 
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+
+  // Select and Go are disabled while they check, which drops focus to the page,
+  // where Escape stops the running agent instead of closing the picker. A
+  // refusal puts focus back in the field, to retype or dismiss.
+  useEffect(() => {
+    if (loadError || error) pathInputRef.current?.focus();
+  }, [loadError, error]);
+
   const handlePathSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const candidate = pathInput.trim();
     if (candidate) void navigateTo(candidate);
   };
-  const hasUncommittedPath = pathInput.trim() !== currentPath;
-  const canSelect = Boolean(currentPath) && !hasUncommittedPath && !busy && !loading && !loadError;
+
+  const closeCreateDialog = () => {
+    if (creating) return;
+    setCreateOpen(false);
+    setDirectoryName("");
+    setCreateError(null);
+  };
+
+  // Open the new directory rather than selecting it, so "Select this folder" stays the
+  // picker's only commit point and nested folders can be created the same way.
+  const handleCreateDirectory = async () => {
+    const name = directoryName.trim();
+    if (!currentPath || !name || creating) return;
+
+    setCreating(true);
+    setCreateError(null);
+    try {
+      const createdPath = await createDirectory(currentPath, name);
+      setCreateOpen(false);
+      setDirectoryName("");
+      await navigateTo(createdPath);
+    } catch (cause) {
+      setCreateError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  // A typed path that is not the listed folder needs no Go first: Select browses
+  // it, as Go does, and selects the browse route's realpath, so one folder is
+  // one cwd however it was typed (case, a link, `..`, a trailing slash), like
+  // pi's process.cwd(). A path that cannot be listed shows Go's error here.
+  // "New directory" still waits for the list, which is where it creates.
+  const typedPath = pathInput.trim();
+  const hasUncommittedPath = typedPath !== currentPath;
+  const canSelect = Boolean(typedPath) && !busy && !loading && !loadError;
+  const canCreate = Boolean(currentPath) && !hasUncommittedPath && !busy && !loading && !loadError;
   const canNavigateUp = Boolean(parentDirectory) || isWindowsDriveRoot(currentPath);
+
+  const handleSelect = async () => {
+    const path = hasUncommittedPath ? await navigateTo(typedPath) : currentPath;
+    // Cancelled while it browsed: nothing is selected.
+    if (path && mountedRef.current) onSelect(path);
+  };
 
   if (!portalTarget) return null;
 
@@ -114,15 +238,28 @@ export function DirectoryPicker({ onCancel, onSelect, initialPath, busy = false,
       role="dialog"
       aria-modal="true"
       aria-label={t("directoryPicker.selectDirectory")}
+      onPointerDown={(event) => {
+        backdropPressRef.current = event.target === event.currentTarget;
+      }}
       onClick={(event) => {
-        if (event.target === event.currentTarget && !busy) onCancel();
+        // A click's target is the common ancestor of where the press started and
+        // ended, so selecting text in the path input and releasing on the backdrop
+        // dispatches a backdrop click. Only a press that began on the backdrop
+        // dismisses the picker.
+        const pressedBackdrop = backdropPressRef.current;
+        backdropPressRef.current = false;
+        if (pressedBackdrop && event.target === event.currentTarget && !busy) onCancel();
+      }}
+      onPointerCancel={() => {
+        backdropPressRef.current = false;
       }}
       onKeyDown={(event) => {
+        if (event.nativeEvent.isComposing || event.keyCode === 229) return;
         if (event.key === "Escape" && !busy) onCancel();
       }}
       style={{ position: "fixed", inset: 0, zIndex: 1000, display: "flex", alignItems: "center", justifyContent: "center", background: "rgba(0,0,0,0.35)" }}
     >
-      <div className="directory-picker-panel" style={{ width: 520, maxWidth: "calc(100vw - 16px)", height: "min(620px, calc(100dvh - 16px))", maxHeight: "calc(100dvh - 16px)", display: "flex", flexDirection: "column", overflow: "hidden", background: "var(--bg)", border: "1px solid var(--border)", borderRadius: 10, boxShadow: "0 8px 32px rgba(0,0,0,0.18)" }}>
+      <div className="directory-picker-panel" style={{ ...panelSurfaceStyle, position: "relative", width: 520, maxWidth: "calc(100vw - 16px)", height: "min(620px, calc(100dvh - 16px))", maxHeight: "calc(100dvh - 16px)", display: "flex", flexDirection: "column" }}>
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexShrink: 0, padding: "12px 18px", borderBottom: "1px solid var(--border)" }}>
           <div style={{ minWidth: 0, flex: 1 }}>
             <div style={{ color: "var(--text)", fontWeight: 700, fontSize: 15 }}>{t("directoryPicker.selectDirectory")}</div>
@@ -149,11 +286,12 @@ export function DirectoryPicker({ onCancel, onSelect, initialPath, busy = false,
             {t("directoryPicker.directoryPath")}
           </label>
           <input
+            ref={pathInputRef}
             className="directory-picker-path"
             id="directory-path"
             type="text"
             value={pathInput}
-            placeholder="/path/to/project or ~/project"
+            placeholder={t("directoryPicker.pathPlaceholder")}
             autoFocus
             autoComplete="off"
             spellCheck={false}
@@ -161,7 +299,7 @@ export function DirectoryPicker({ onCancel, onSelect, initialPath, busy = false,
               setPathInput(event.target.value);
               setLoadError(null);
             }}
-            style={{ minWidth: 0, flex: 1, height: 36, padding: "0 10px", border: "1px solid var(--border)", borderRadius: 6, outline: "none", background: "var(--bg-panel)", color: "var(--text)", fontFamily: "var(--font-mono)", fontSize: 12 }}
+            style={{ ...textInputStyle, minWidth: 0, flex: 1 }}
           />
           <button
             className="directory-picker-action"
@@ -218,18 +356,107 @@ export function DirectoryPicker({ onCancel, onSelect, initialPath, busy = false,
         </div>
 
         <div className="directory-picker-footer" style={{ display: "flex", justifyContent: "flex-end", alignItems: "center", gap: 10, flexShrink: 0, padding: "10px 18px", borderTop: "1px solid var(--border)" }}>
-          <button className="directory-picker-action" type="button" onClick={onCancel} disabled={busy} style={{ padding: "6px 14px", border: "1px solid var(--border)", borderRadius: 6, background: "none", color: "var(--text-muted)", cursor: busy ? "default" : "pointer", fontSize: 13 }}>{t("i18n.cancel")}</button>
           <button
             className="directory-picker-action"
             type="button"
-            onClick={() => onSelect(currentPath)}
+            onClick={() => {
+              setCreateOpen(true);
+              setCreateError(null);
+            }}
+            disabled={!canCreate}
+            style={{ ...secondaryActionStyle, marginRight: "auto", opacity: canCreate ? 1 : 0.6, cursor: canCreate ? "pointer" : "default" }}
+          >
+            {t("directoryPicker.newDirectory")}
+          </button>
+          <button className="directory-picker-action" type="button" onClick={onCancel} disabled={busy} style={{ ...secondaryActionStyle, cursor: busy ? "default" : "pointer" }}>{t("i18n.cancel")}</button>
+          <button
+            className="directory-picker-action"
+            type="button"
+            onClick={() => void handleSelect()}
             disabled={!canSelect}
-            title={hasUncommittedPath ? t("directoryPicker.openBeforeSelecting") : t("directoryPicker.selectCurrentDirectory")}
-            style={{ padding: "6px 16px", border: 0, borderRadius: 6, background: "var(--accent)", color: "#fff", fontSize: 13, fontWeight: 600, opacity: canSelect ? 1 : 0.6, cursor: canSelect ? "pointer" : "default" }}
+            title={hasUncommittedPath && typedPath ? t("directoryPicker.selectTypedPath", { path: typedPath }) : t("directoryPicker.selectCurrentDirectory")}
+            style={{ ...primaryActionStyle, opacity: canSelect ? 1 : 0.6, cursor: canSelect ? "pointer" : "default" }}
           >
             {busy ? t("i18n.checking") : t("directoryPicker.selectThisFolder")}
           </button>
         </div>
+
+        {createOpen && (
+          <div
+            style={{ position: "absolute", inset: 0, zIndex: 1, display: "flex", alignItems: "center", justifyContent: "center", padding: 12, background: "rgba(0,0,0,0.35)" }}
+            onPointerDown={(event) => {
+              createBackdropPressRef.current = event.target === event.currentTarget;
+            }}
+            onClick={(event) => {
+              const pressedBackdrop = createBackdropPressRef.current;
+              createBackdropPressRef.current = false;
+              if (pressedBackdrop && event.target === event.currentTarget) closeCreateDialog();
+            }}
+            onPointerCancel={() => {
+              createBackdropPressRef.current = false;
+            }}
+            onKeyDown={(event) => {
+              event.stopPropagation();
+              if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+              if (event.key === "Escape") closeCreateDialog();
+            }}
+          >
+            <form
+              role="dialog"
+              aria-modal="true"
+              aria-label={t("directoryPicker.createDirectory")}
+              onSubmit={(event) => {
+                event.preventDefault();
+                void handleCreateDirectory();
+              }}
+              style={{ ...panelSurfaceStyle, width: 400, maxWidth: "100%" }}
+            >
+              <div style={{ padding: "12px 18px", borderBottom: "1px solid var(--border)", color: "var(--text)", fontSize: 15, fontWeight: 700 }}>
+                {t("directoryPicker.createDirectory")}
+              </div>
+              <div style={{ padding: "12px 18px" }}>
+                <label htmlFor="new-directory-name" style={{ display: "block", marginBottom: 6, color: "var(--text-muted)", fontSize: 11 }}>
+                  {t("directoryPicker.directoryName")}
+                </label>
+                <input
+                  id="new-directory-name"
+                  value={directoryName}
+                  autoFocus
+                  autoComplete="off"
+                  spellCheck={false}
+                  placeholder={t("directoryPicker.directoryNamePlaceholder")}
+                  onChange={(event) => {
+                    setDirectoryName(event.target.value);
+                    setCreateError(null);
+                  }}
+                  disabled={creating}
+                  className="directory-picker-path"
+                  style={{ ...textInputStyle, width: "100%", boxSizing: "border-box" }}
+                />
+                {createError && <div style={{ marginTop: 7, color: "#dc2626", fontSize: 11, lineHeight: 1.35 }}>{createError}</div>}
+                <div style={{ display: "flex", gap: 6, marginTop: 10 }}>
+                  <button
+                    className="directory-picker-action"
+                    type="submit"
+                    disabled={creating || !directoryName.trim()}
+                    style={{ ...primaryActionStyle, flex: 1, opacity: creating ? 0.65 : 1, cursor: creating || !directoryName.trim() ? "default" : "pointer" }}
+                  >
+                    {creating ? t("directoryPicker.creating") : t("directoryPicker.create")}
+                  </button>
+                  <button
+                    className="directory-picker-action"
+                    type="button"
+                    onClick={closeCreateDialog}
+                    disabled={creating}
+                    style={{ ...secondaryActionStyle, flex: 1, cursor: creating ? "default" : "pointer" }}
+                  >
+                    {t("i18n.cancel")}
+                  </button>
+                </div>
+              </div>
+            </form>
+          </div>
+        )}
       </div>
     </div>,
     portalTarget,

@@ -14,7 +14,7 @@ import { contentHash } from "../../../packages/harness-core/src/index.ts";
 import { studyVisualRuntimeIdentity } from "./study-visual-sandbox";
 
 export async function exportStudyProject(sessionId: string, queueJobId?: string) {
-  const context=await studyContext(sessionId);const state=await studyWorkspaceState(sessionId);
+  const context=await studyContext(sessionId);const state=await studyWorkspaceState(sessionId, { includeReasoningChains: true });
   const execution=await studyExecutionState(sessionId);const harness=getLearningHarness();
   const directory=resolve(process.env.PI_LEARNING_HARNESS_DIR||join(getAgentDir(),"learning-harness"));
   const coordinator=harness.createStudyExecutionCoordinator({artifactDirectory:join(directory,"study-execution-observations"),
@@ -29,7 +29,7 @@ export async function exportStudyProject(sessionId: string, queueJobId?: string)
   const json=(path:string,value:unknown)=>add(path,JSON.stringify(value,null,2)+"\n");
   add("notes.md",exportStudyNotes(state));json("graph.json",exportStudyGraph(state));
   const allSources=context.host.listSources(context.scope);
-  json("sources.json",allSources.map(({sourceRoot:_root,...source})=>source));
+  json("sources.json",allSources.map(({sourceRoot:_root,...source})=>{void _root;return source;}));
   json("research/plans.json",context.host.listResearchPlans(context.scope));json("research/results.json",context.host.listResults(context.scope));
   json("research/reviews.json",context.host.listIndependentReviews(context.scope));
   json("visualizations/drafts.json",state.visualizations);

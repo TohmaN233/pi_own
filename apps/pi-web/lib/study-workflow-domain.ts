@@ -73,7 +73,7 @@ export function createStudyWorkflowDomain(options:StudyWorkflowDomainOptions) {
       const length=Math.min(1500,budget,text.length);budget-=length;
       sources.push({index,name:source.relativePath,sourceId:source.sourceId,sourceHash:source.contentHash,kind:source.kind,workspaceTextPath:relative(directory,file.path).split(sep).join("/"),textSha256:file.sha256,bytes:file.bytes,text:text.slice(0,length),textWindow:{offset:0,length,totalCharacters:text.length,truncated:length<text.length},diagnosticCount:source.diagnostics.length,diagnostics:source.diagnostics.slice(0,4).map(({severity,code,message,requiresPdfInspection})=>({severity,code,message:message.slice(0,500),messageTruncated:message.length>500,requiresPdfInspection})),reading:"Read relevant windows from this frozen extracted text. Source location markers are preserved; PDF text does not verify formulas."});
     }
-    const manifest=await immutable(join(directory,"selected-sources.json"),canonical(sources.map(({text,...source})=>source)));
+    const manifest=await immutable(join(directory,"selected-sources.json"),canonical(sources.map(({text,...source})=>{void text;return source;})));
     await selected();
     let diagnosticBudget=1000;
     const inline=sources.slice(0,8).map(source=>({...source,name:basename(source.name).slice(0,128),nameTruncated:basename(source.name).length>128||basename(source.name)!==source.name,diagnostics:source.diagnostics.map(diagnostic=>{const length=Math.min(diagnostic.message.length,diagnosticBudget);diagnosticBudget-=length;return {...diagnostic,message:diagnostic.message.slice(0,length),messageTruncated:diagnostic.messageTruncated||length<diagnostic.message.length};})}));

@@ -30,6 +30,8 @@ import { CoverageCheckpoints } from "@/components/course-builder/CoverageCheckpo
 import { MarkdownBody } from "@/components/MarkdownBody";
 import { assignmentMarkdown } from "@/lib/course-builder-assignment-markdown";
 import { AssignmentAssets } from "@/components/course-builder/AssignmentAssets";
+import { courseWorkspaceErrorLog, courseWorkspaceErrorMessage } from "@/lib/course-workspace-errors";
+import { COURSE_REVIEWER_STALE_ERROR, watchCourseReviewerBinding } from "@/lib/course-reviewer-recovery";
 import styles from "./CourseBuilder.module.css";
 type State = Awaited<ReturnType<typeof courseBuilderWorkspaceState>>;
 type TeacherNotesCompileReceiptView = {
@@ -72,7 +74,7 @@ const STATUS_LABELS: Record<string, string> = {
 };
 
 function readableError(value: unknown): string {
-	return value instanceof Error ? value.message : String(value);
+	return courseWorkspaceErrorMessage(value);
 }
 
 function JsonView({ value, label }: { value: unknown; label: string }) {
@@ -224,6 +226,7 @@ function Workspace({ sessionId: sid }: { sessionId: string }) {
 	const [workflowAssetRefresh, setWorkflowAssetRefresh] = useState(0);
 	const workflowControl = useRef<CourseWorkflowTaskControlHandle>(null);
 	const operation = useRef(false);
+	const operationName = useRef("workspace");
 	const refreshRequest = useRef<AbortController | null>(null);
 
 
@@ -274,7 +277,7 @@ function Workspace({ sessionId: sid }: { sessionId: string }) {
 		setError("");
 		void refresh().then(() => { if (!cancelled) setEntryPhase("ready"); }).catch((value) => {
 			if (cancelled) return;
-			console.error("[course-builder] workspace read failed", { sessionId: sid, error: value });
+			console.error(`[course-builder] workspace read failed: ${readableError(value)}`, courseWorkspaceErrorLog("read", sid, value));
 			setError(readableError(value));
 			setEntryPhase("error");
 		});
@@ -285,23 +288,38 @@ function Workspace({ sessionId: sid }: { sessionId: string }) {
 		if (entryPhase !== "ready") return;
 		const timer = window.setInterval(() => {
 			void refresh().catch((value) => {
-				console.error("[course-builder] workspace refresh failed", { sessionId: sid, error: value });
+				console.error(`[course-builder] workspace refresh failed: ${readableError(value)}`, courseWorkspaceErrorLog("refresh", sid, value));
 				setError(readableError(value));
 			});
 		}, 2500);
 		return () => window.clearInterval(timer);
 	}, [entryPhase, refresh, sid]);
 
+	const onReviewerBindingStale = useCallback(() => setError(COURSE_REVIEWER_STALE_ERROR), []);
+	useEffect(() => {
+		if (entryPhase !== "ready" || error !== COURSE_REVIEWER_STALE_ERROR) return;
+		return watchCourseReviewerBinding(sid, {
+			onResolved: () => {
+				if (operation.current) return false;
+				setError(current => current === COURSE_REVIEWER_STALE_ERROR ? "" : current);
+				workflowControl.current?.clearResolvedReviewerError();
+				setNotice(current => current || "审阅器绑定已恢复。上次任务未启动，请重新发起。");
+			},
+			onError: value => console.warn("[course-builder] reviewer status recheck failed", courseWorkspaceErrorLog("reviewer-status", sid, value)),
+		});
+	}, [entryPhase, error, sid]);
+
 	async function perform(action: () => Promise<unknown>) {
 		if (operation.current) return;
 		operation.current = true;
+		operationName.current = "workspace";
 		setBusy(true);
 		setError("");
 		setNotice("");
 		try {
 			await action();
 		} catch (value) {
-			console.error("[course-builder] workspace action failed", { sessionId: sid, error: value });
+			console.error(`[course-builder] workspace action ${operationName.current} failed: ${readableError(value)}`, courseWorkspaceErrorLog(operationName.current, sid, value));
 			setError(readableError(value));
 		} finally {
 			operation.current = false;
@@ -310,6 +328,7 @@ function Workspace({ sessionId: sid }: { sessionId: string }) {
 	}
 
 	async function post(body: Record<string, unknown>) {
+		operationName.current = typeof body.action === "string" ? body.action : "workspace-post";
 		const startsAgent = body.action === "prompt" || body.action === "lesson_task" || body.action === "teacher_notes_task" || body.action === "command" || body.decision === "request-changes";
 		if (startsAgent) await ensureAgentRuntime();
 		const response = await fetch("/api/course-builder", {
@@ -320,11 +339,13 @@ function Workspace({ sessionId: sid }: { sessionId: string }) {
 		const result = await response.json() as { error?: string; sessionId?: string };
 		if (!response.ok) throw new Error(result.error ?? "备课操作失败");
 		if (startsAgent) notifySessionConfiguration(sid);
-		await refresh();
+		try { await refresh(); }
+		catch (cause) { throw new Error(`操作已完成，但工作区刷新失败：${readableError(cause)}。请先核对结果，避免重复操作。`, { cause }); }
 		return result;
 	}
 
 	async function launchWorkflow(input: CourseWorkflowLaunch) {
+		operationName.current = `workflow:${input.productAction}`;
     await ensureAgentRuntime();
     if (!workflowControl.current) throw new Error("任务控制区尚未加载，请重试。");
     await workflowControl.current.launch({ ...input, task: `${input.task}${message.trim() ? `\n教师额外要求：${message.trim()}` : ""}` });
@@ -352,6 +373,7 @@ function Workspace({ sessionId: sid }: { sessionId: string }) {
 	}
 
 	async function createCourseConversation(projectId: string) {
+		operationName.current = "new-course-conversation";
 		const result = await projectAction({ action: "new_conversation", projectId, title: "新对话", requestId: crypto.randomUUID() });
 		if (!result.href) throw new Error("新课程对话已创建，但没有返回入口。");
 		router.push(result.href);
@@ -371,6 +393,7 @@ function Workspace({ sessionId: sid }: { sessionId: string }) {
 	}
 
 	async function importFiles(files: File[]) {
+		operationName.current = "import-materials";
 		if (!state) throw new Error("请先建立或恢复课程项目。");
 		const prepared = prepareCourseBuilderUpload(files);
 		const form = new FormData();
@@ -385,6 +408,7 @@ function Workspace({ sessionId: sid }: { sessionId: string }) {
 	}
 
 	async function linkMaterialDirectory(path: string) {
+		operationName.current = "link-material-directory";
 		if (!state) throw new Error("请先建立或恢复课程项目。");
 		if (!materialFolderTarget) throw new Error("请选择资料要绑定到课程还是 Assignment。");
 		const response = await fetch(`/api/course-builder/link?sessionId=${encodeURIComponent(sid)}`, {
@@ -717,7 +741,7 @@ function Workspace({ sessionId: sid }: { sessionId: string }) {
 									{!selectedDeck && <p className={styles.hint}>只需要已有课件，不需要额外的学期计划或单课审批。</p>}
 								</div>
                 <p className={styles.hint}>单课教案是本节课的教学目标、讲解顺序和活动安排。Rmd 实验、交互 HTML 或组合产物，请在下方对话中直接提出要求。</p>
-                <CourseWorkflowTaskControl sessionId={sid} controlRef={workflowControl} additionalRequirements={message} onRefresh={async () => { await refresh(); setWorkflowAssetRefresh(value => value + 1); }}/>
+                <CourseWorkflowTaskControl sessionId={sid} controlRef={workflowControl} additionalRequirements={message} onReviewerBindingStale={onReviewerBindingStale} onRefresh={async () => { await refresh(); setWorkflowAssetRefresh(value => value + 1); }}/>
 								</div>
 								<Field label="额外要求" hint="点击上方生成任务时，会把这里的要求一起发送。直接点击“发送给 Agent”则只发送这里的内容。" wide>
 									<textarea className={styles.messageBox} rows={4} value={message} onChange={(event) => setMessage(event.target.value)}/>

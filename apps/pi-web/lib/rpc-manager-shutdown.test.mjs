@@ -7,6 +7,7 @@ const jiti = createJiti(import.meta.url, {
   moduleCache: false,
 });
 const { AgentSessionWrapper } = await jiti.import("./rpc-manager.ts");
+const { registerSessionLivenessProvider } = await jiti.import("./session-liveness.ts");
 
 const nextTurn = () => new Promise((resolve) => setImmediate(resolve));
 
@@ -16,11 +17,14 @@ function makePromptInner(prompt) {
     isBashRunning: false,
     isStreaming: false,
     extensionRunner: {},
-    sessionManager: { getCwd: () => "/tmp" },
+    sessionManager: { getCwd: () => "/tmp", getSessionName: () => undefined, getEntries: () => [] },
+    // The session-level prompt the SDK renders from its current options.
+    systemPrompt: "",
     agent: { state: {} },
     getContextUsage: () => null,
     getSteeringMessages: () => [],
     getFollowUpMessages: () => [],
+    clearQueue: () => ({ steering: [], followUp: [] }),
     prompt,
     dispose() {},
   };
@@ -29,10 +33,11 @@ function makePromptInner(prompt) {
 test("get_state waits for extension resources before returning the system prompt", async (t) => {
   let finishBinding;
   const inner = makePromptInner(() => Promise.resolve());
-  inner.agent.state.systemPrompt = "before extensions";
+  inner.systemPrompt = "before extensions";
   inner.bindExtensions = () => new Promise((resolve) => {
     finishBinding = () => {
-      inner.agent.state.systemPrompt = "after extensions";
+      // Binding extensions can rewrite the prompt, so get_state must read it afterwards.
+      inner.systemPrompt = "after extensions";
       resolve();
     };
   });
@@ -53,6 +58,56 @@ test("get_state waits for extension resources before returning the system prompt
   const state = await statePromise;
 
   assert.equal(state.systemPrompt, "after extensions");
+});
+
+test("get_state reports the prompt of a session that has not run anything yet", async (t) => {
+  // Pi 0.86 replays agent.state.systemPrompt from the transcript, so it is empty until the
+  // first run persists a system message. Reporting that empty string made the System panel
+  // claim "the prompt is empty (tools are disabled)" on every brand-new session.
+  const inner = makePromptInner(() => Promise.resolve());
+  Object.defineProperty(inner.agent.state, "systemPrompt", {
+    get: () => "",
+    enumerable: true,
+  });
+  inner.systemPrompt = "Pi rendered prompt";
+
+  const wrapper = new AgentSessionWrapper(inner);
+  t.after(() => wrapper.destroy());
+
+  const state = await wrapper.send({ type: "get_state" });
+  assert.equal(state.systemPrompt, "Pi rendered prompt");
+});
+
+test("get_state reports active time over the wrapper's entries", async (t) => {
+  const inner = makePromptInner(() => Promise.resolve());
+  const entries = [
+    { type: "message", id: "u", parentId: null, timestamp: "2026-01-01T00:00:00.000Z", message: { role: "user", content: "hi" } },
+    { type: "message", id: "a", parentId: "u", timestamp: "2026-01-01T00:00:03.000Z", message: { role: "assistant", content: [] } },
+  ];
+  inner.sessionManager.getEntries = () => entries;
+
+  const wrapper = new AgentSessionWrapper(inner);
+  t.after(() => wrapper.destroy());
+
+  const state = await wrapper.send({ type: "get_state" });
+  assert.equal(state.totalActiveMs, 3000);
+});
+
+test("get_state keeps reporting the replayed prompt once the transcript has one", async (t) => {
+  // After a run the session getter falls back to the base options, which no longer carry the
+  // sections a before_agent_start handler changed for that run; the transcript still does.
+  const inner = makePromptInner(() => Promise.resolve());
+  Object.defineProperty(inner.agent.state, "systemPrompt", {
+    get: () => "base prompt\n\nextension section",
+    enumerable: true,
+  });
+  inner.systemPrompt = "base prompt";
+
+  const wrapper = new AgentSessionWrapper(inner);
+  t.after(() => wrapper.destroy());
+
+  const state = await wrapper.send({ type: "get_state" });
+  assert.equal(state.systemPrompt, "base prompt\n\nextension section");
 });
 
 test("prompt commands wait for SDK preflight acceptance before acknowledging", async (t) => {
@@ -129,6 +184,49 @@ test("completion notification waits for an accepted agent run to become idle", a
   assert.deepEqual(completed, ["session-1"]);
 });
 
+test("a stopped run announces nothing, and its prompt_done says it was stopped", async (t) => {
+  let finishPrompt;
+  let sdkListener;
+  const completed = [];
+  const events = [];
+  const inner = makePromptInner((_message, options) => new Promise((resolve) => {
+    inner.isStreaming = true;
+    options.preflightResult("started");
+    finishPrompt = (aborted) => {
+      // The SDK settles the run before prompt() resolves.
+      inner.isStreaming = false;
+      sdkListener({ type: "agent_settled", aborted });
+      resolve();
+    };
+  }));
+  inner.subscribe = (listener) => {
+    sdkListener = listener;
+    return () => {};
+  };
+
+  const wrapper = new AgentSessionWrapper(inner, {
+    onAgentRunComplete: (sessionId) => completed.push(sessionId),
+  });
+  t.after(() => wrapper.destroy());
+  wrapper.start();
+  wrapper.onEvent((event) => events.push(event));
+
+  await wrapper.send({ type: "prompt", message: "stop me" });
+  sdkListener({ type: "agent_start" });
+  finishPrompt(true);
+  await nextTurn();
+  assert.deepEqual(completed, []);
+  assert.deepEqual(events.filter((event) => event.type === "prompt_done"), [{ type: "prompt_done", aborted: true }]);
+
+  // The next prompt that finishes is announced again.
+  await wrapper.send({ type: "prompt", message: "finish" });
+  sdkListener({ type: "agent_start" });
+  finishPrompt(false);
+  await nextTurn();
+  assert.deepEqual(completed, ["session-1"]);
+  assert.deepEqual(events.filter((event) => event.type === "prompt_done").at(-1), { type: "prompt_done" });
+});
+
 test("completion notification covers extension-injected runs without an SSE client", (t) => {
   let sdkListener;
   const completed = [];
@@ -152,6 +250,255 @@ test("completion notification covers extension-injected runs without an SSE clie
   inner.isStreaming = false;
   sdkListener({ type: "agent_settled" });
   assert.deepEqual(completed, ["session-1"]);
+});
+
+function startCompletionWrapper(t, prompt) {
+  let sdkListener;
+  const completed = [];
+  const events = [];
+  const inner = makePromptInner(prompt);
+  inner.subscribe = (listener) => {
+    sdkListener = listener;
+    return () => {};
+  };
+  const wrapper = new AgentSessionWrapper(inner, {
+    onAgentRunComplete: (sessionId) => completed.push(sessionId),
+  });
+  t.after(() => wrapper.destroy());
+  wrapper.start();
+  wrapper.onEvent((event) => events.push(event));
+  return { inner, wrapper, completed, events, emit: (event) => sdkListener(event) };
+}
+
+test("an extension command that starts no run announces nothing (#1345)", async (t) => {
+  // pi runs the command, or an input handler swallows the text, and reports
+  // "handled" without a model call.
+  const { wrapper, completed, events } = startCompletionWrapper(t, (_message, options) => {
+    options.preflightResult("handled");
+    return Promise.resolve();
+  });
+
+  await wrapper.send({ type: "prompt", message: "/ps-probe" });
+  await nextTurn();
+  await wrapper.send({ type: "prompt", message: "/ps-probe" });
+  await nextTurn();
+
+  assert.deepEqual(completed, []);
+  // The page still ends the command's stage on prompt_done.
+  assert.equal(events.filter((event) => event.type === "prompt_done").length, 2);
+});
+
+test("a run an extension command starts is announced once, when it settles", async (t) => {
+  // pi.sendUserMessage() does not wait: the command is handled and its prompt
+  // resolves before the run it asked for has started.
+  const { inner, wrapper, completed, emit } = startCompletionWrapper(t, (_message, options) => {
+    options.preflightResult("handled");
+    return Promise.resolve();
+  });
+
+  await wrapper.send({ type: "prompt", message: "/review" });
+  await nextTurn();
+  assert.deepEqual(completed, []);
+
+  inner.isStreaming = true;
+  emit({ type: "agent_start" });
+  emit({ type: "agent_end" });
+  inner.isStreaming = false;
+  emit({ type: "agent_settled" });
+  assert.deepEqual(completed, ["session-1"]);
+});
+
+test("a run that leaves subagents at work announces only the run after their last report (#1434)", async (t) => {
+  let active = true;
+  const release = registerSessionLivenessProvider({ name: "pi-subagents", sessionId: "session-1", isActive: () => active });
+  t.after(release);
+  const sdk = startCompletionWrapper(t, async (_message, options) => {
+    options.preflightResult("started");
+    sdk.inner.isStreaming = true;
+    sdk.emit({ type: "agent_start" });
+    // The run starts a background subagent and ends with "started, I'll report back".
+    sdk.emit({ type: "agent_end" });
+    sdk.inner.isStreaming = false;
+    sdk.emit({ type: "agent_settled" });
+  });
+
+  await sdk.wrapper.send({ type: "prompt", message: "explore in the background" });
+  await nextTurn();
+  assert.deepEqual(sdk.completed, []);
+  // The page's chime and notification read the same: this end is not the task's.
+  assert.equal(sdk.events.find((event) => event.type === "agent_settled").subagentsActive, true);
+  assert.deepEqual(sdk.events.filter((event) => event.type === "prompt_done"), [{ type: "prompt_done", subagentsActive: true }]);
+
+  // The child's report starts a run of the parent's (notifyParent(), triggerTurn) once it settled.
+  active = false;
+  sdk.events.length = 0;
+  sdk.inner.isStreaming = true;
+  sdk.emit({ type: "agent_start" });
+  sdk.emit({ type: "agent_end" });
+  sdk.inner.isStreaming = false;
+  sdk.emit({ type: "agent_settled" });
+  assert.deepEqual(sdk.completed, ["session-1"]);
+  assert.deepEqual(sdk.events.filter((event) => event.type === "agent_settled"), [{ type: "agent_settled" }]);
+});
+
+test("a run an extension command waits for is announced once, after the command", async (t) => {
+  // The handler awaits its run, which settles before pi reports "handled".
+  const sdk = startCompletionWrapper(t, async (_message, options) => {
+    sdk.inner.isStreaming = true;
+    sdk.emit({ type: "agent_start" });
+    sdk.emit({ type: "agent_end" });
+    sdk.inner.isStreaming = false;
+    sdk.emit({ type: "agent_settled" });
+    assert.deepEqual(sdk.completed, []);
+    options.preflightResult("handled");
+  });
+
+  await sdk.wrapper.send({ type: "prompt", message: "/review" });
+  await nextTurn();
+  assert.deepEqual(sdk.completed, ["session-1"]);
+});
+
+test("a stopped run an extension command waits for stays stopped after the command", async (t) => {
+  // pi reports "handled" after the run the handler waited for has settled.
+  let stopRun = true;
+  const sdk = startCompletionWrapper(t, async (message, options) => {
+    if (message === "/review") {
+      sdk.inner.isStreaming = true;
+      sdk.emit({ type: "agent_start" });
+      sdk.emit({ type: "agent_end" });
+      sdk.inner.isStreaming = false;
+      sdk.emit({ type: "agent_settled", aborted: stopRun });
+    }
+    options.preflightResult("handled");
+  });
+  const promptDone = () => sdk.events.filter((event) => event.type === "prompt_done").at(-1);
+
+  await sdk.wrapper.send({ type: "prompt", message: "/review" });
+  await nextTurn();
+  assert.deepEqual(sdk.completed, []);
+  assert.deepEqual(promptDone(), { type: "prompt_done", aborted: true });
+
+  // A command with no run of its own does not report that earlier Stop.
+  await sdk.wrapper.send({ type: "prompt", message: "/ps-probe" });
+  await nextTurn();
+  assert.deepEqual(promptDone(), { type: "prompt_done" });
+
+  stopRun = false;
+  await sdk.wrapper.send({ type: "prompt", message: "/review" });
+  await nextTurn();
+  assert.deepEqual(sdk.completed, ["session-1"]);
+  assert.deepEqual(promptDone(), { type: "prompt_done" });
+});
+
+test("new event listeners receive an active tool's start, how long it has run, and its latest update", (t) => {
+  let clock = 1_000;
+  t.mock.method(performance, "now", () => clock);
+  let sdkListener;
+  const inner = makePromptInner(() => Promise.resolve());
+  inner.subscribe = (listener) => {
+    sdkListener = listener;
+    return () => {};
+  };
+
+  const wrapper = new AgentSessionWrapper(inner);
+  t.after(() => wrapper.destroy());
+  wrapper.start();
+
+  sdkListener({ type: "tool_execution_start", toolCallId: "tool-1", toolName: "bash" });
+  sdkListener({ type: "tool_execution_update", toolCallId: "tool-1", toolName: "bash", partialResult: { content: [{ type: "text", text: "one" }] } });
+  const latest = { type: "tool_execution_update", toolCallId: "tool-1", toolName: "bash", partialResult: { content: [{ type: "text", text: "one\ntwo" }] } };
+  sdkListener(latest);
+  clock = 38_400;
+
+  const replayed = [];
+  const unsubscribe = wrapper.onEvent((event) => replayed.push(event));
+  assert.deepEqual(replayed, [
+    { type: "tool_execution_start", toolCallId: "tool-1", toolName: "bash", elapsedMs: 37_400 },
+    latest,
+  ]);
+
+  unsubscribe();
+  sdkListener({ type: "tool_execution_end", toolCallId: "tool-1", toolName: "bash" });
+  const afterEnd = [];
+  wrapper.onEvent((event) => afterEnd.push(event));
+  assert.deepEqual(afterEnd, []);
+});
+
+function startToolEventWrapper(t) {
+  let sdkListener;
+  const inner = makePromptInner(() => Promise.resolve());
+  inner.subscribe = (listener) => {
+    sdkListener = listener;
+    return () => {};
+  };
+  const wrapper = new AgentSessionWrapper(inner);
+  t.after(() => wrapper.destroy());
+  wrapper.start();
+  // Each replayed start carries how long its call has run; the tests below compare the rest.
+  const replay = () => {
+    const replayed = [];
+    wrapper.onEvent((event) => replayed.push(event))();
+    return replayed.map((event) => {
+      if (event.type !== "tool_execution_start") return event;
+      assert.equal(typeof event.elapsedMs, "number");
+      assert.ok(event.elapsedMs >= 0);
+      const start = { ...event };
+      delete start.elapsedMs;
+      return start;
+    });
+  };
+  return { emit: (event) => sdkListener(event), replay };
+}
+
+test("does not replay the nested calls of a running codemode script", (t) => {
+  const { emit, replay } = startToolEventWrapper(t);
+  const parentStart = { type: "tool_execution_start", toolCallId: "call-1", toolName: "codemode", args: { code: "" } };
+  emit(parentStart);
+  emit({ type: "tool_execution_start", toolCallId: "call-1/1", toolName: "read", args: {}, parentToolCallId: "call-1" });
+  emit({ type: "tool_execution_update", toolCallId: "call-1/1", toolName: "read", args: {}, partialResult: {}, parentToolCallId: "call-1" });
+  const snapshot = {
+    type: "tool_execution_update",
+    toolCallId: "call-1",
+    toolName: "codemode",
+    partialResult: { content: [], details: { calls: [{ id: "call-1/?", name: "read", status: "running" }] } },
+  };
+  emit(snapshot);
+  emit({ type: "tool_execution_start", toolCallId: "call-1/2", toolName: "read", args: {}, parentToolCallId: "call-1" });
+
+  assert.deepEqual(replay(), [parentStart, snapshot]);
+});
+
+test("a tool call's end also forgets calls recorded under its id", (t) => {
+  const { emit, replay } = startToolEventWrapper(t);
+  const other = { type: "tool_execution_start", toolCallId: "call-2", toolName: "bash", args: {} };
+  emit({ type: "tool_execution_start", toolCallId: "call-1", toolName: "codemode", args: {} });
+  // A nested call that reached the wrapper without its parent id.
+  emit({ type: "tool_execution_start", toolCallId: "call-1/1", toolName: "read", args: {} });
+  emit({ type: "tool_execution_start", toolCallId: "call-1/1/1", toolName: "read", args: {} });
+  emit(other);
+  emit({ type: "tool_execution_end", toolCallId: "call-1", toolName: "codemode", isError: false });
+
+  assert.deepEqual(replay(), [other]);
+});
+
+test("tolerates a nested end after its parent ended", (t) => {
+  const { emit, replay } = startToolEventWrapper(t);
+  const other = { type: "tool_execution_start", toolCallId: "call-2", toolName: "bash", args: {} };
+  emit({ type: "tool_execution_start", toolCallId: "call-1", toolName: "codemode", args: {} });
+  emit(other);
+  emit({ type: "tool_execution_end", toolCallId: "call-1", toolName: "codemode", isError: false });
+  emit({ type: "tool_execution_end", toolCallId: "call-1/1", toolName: "read", isError: true, parentToolCallId: "call-1" });
+
+  assert.deepEqual(replay(), [other]);
+});
+
+test("replays no tool call once the run has ended", (t) => {
+  const { emit, replay } = startToolEventWrapper(t);
+  emit({ type: "tool_execution_start", toolCallId: "call-1", toolName: "bash", args: {} });
+  emit({ type: "tool_execution_update", toolCallId: "call-1", toolName: "bash", partialResult: {} });
+  emit({ type: "agent_end", messages: [] });
+
+  assert.deepEqual(replay(), []);
 });
 
 test("suppressed sessions do not emit completion notifications", (t) => {
@@ -178,9 +525,7 @@ test("suppressed sessions do not emit completion notifications", (t) => {
 });
 
 test("prompt commands reject when SDK preflight fails", async (t) => {
-  const inner = makePromptInner((_message, options) => {
-    return Promise.reject(new Error("Authentication failed"));
-  });
+  const inner = makePromptInner(() => Promise.reject(new Error("Authentication failed")));
   const wrapper = new AgentSessionWrapper(inner);
   t.after(() => wrapper.destroy());
   const events = [];
@@ -265,25 +610,31 @@ test("extension-handled prompts do not create a phantom agent completion", async
   assert.deepEqual(completed, []);
 });
 
-test("an exact system prompt is reapplied after SDK preflight resets it", async (t) => {
+test("an exact system prompt is reported by get_state without touching the SDK prompt state", async (t) => {
+  // Since Pi 0.86 the SDK prompt state is a getter replayed from the transcript.
+  // The exact prompt reaches the model through before_agent_start instead, so
+  // the wrapper must never assign it, even around prompt preflight.
   const inner = makePromptInner((_message, options) => {
-    inner.agent.state.systemPrompt = "SDK base prompt";
     options.preflightResult("started");
-    assert.equal(wrapper.systemPrompt, "context prompt");
     return Promise.resolve();
   });
-  inner.agent.state.systemPrompt = "initial SDK prompt";
+  Object.defineProperty(inner.agent.state, "systemPrompt", {
+    get: () => "Pi structured sections",
+    enumerable: true,
+  });
   const wrapper = new AgentSessionWrapper(inner, {
     exactSystemPrompt: () => "context prompt",
     chatOnly: true,
   });
   t.after(() => wrapper.destroy());
 
-  assert.equal(wrapper.systemPrompt, "context prompt");
   await wrapper.send({ type: "prompt", message: "hello" });
   await nextTurn();
 
-  assert.equal((await wrapper.send({ type: "get_state" })).systemPrompt, "context prompt");
+  const state = await wrapper.send({ type: "get_state" });
+  assert.equal(state.systemPrompt, "context prompt");
+  assert.equal(inner.agent.state.systemPrompt, "Pi structured sections");
+  assert.equal(inner.agent.prepareNextTurnWithContext, undefined);
 });
 
 test("prompt admission waits for the preceding preflight and keeps overlapping runs counted", async (t) => {
@@ -342,9 +693,7 @@ test("prompt admission continues after the preceding preflight rejects", async (
     callCount += 1;
     if (callCount === 1) {
       return new Promise((_resolve, reject) => {
-        rejectFirst = () => {
-          reject(new Error("first rejected"));
-        };
+        rejectFirst = () => reject(new Error("first rejected"));
       });
     }
     options.preflightResult("started");
@@ -444,6 +793,43 @@ test("session shutdown still disposes the SDK session when an extension fails", 
   assert.equal(wrapper.isAlive(), false);
 });
 
+test("destroy notifies event listeners so attached SSE streams can close", () => {
+  const inner = {
+    isBashRunning: false,
+    extensionRunner: {},
+    dispose() {},
+  };
+  const wrapper = new AgentSessionWrapper(inner);
+  const events = [];
+  wrapper.onEvent((event) => events.push(event.type));
+  wrapper.destroy();
+  assert.deepEqual(events, ["session_shutdown"]);
+});
+
+test("a listener that unsubscribes while handling an event does not hide it from the next one", () => {
+  const inner = {
+    isBashRunning: false,
+    extensionRunner: {},
+    dispose() {},
+  };
+  const wrapper = new AgentSessionWrapper(inner);
+  const received = [];
+  const stopFirst = wrapper.onEvent((event) => {
+    received.push(["first", event.type]);
+    stopFirst();
+  });
+  wrapper.onEvent((event) => received.push(["second", event.type]));
+  wrapper.onEvent((event) => received.push(["third", event.type]));
+
+  wrapper.destroy();
+
+  assert.deepEqual(received, [
+    ["first", "session_shutdown"],
+    ["second", "session_shutdown"],
+    ["third", "session_shutdown"],
+  ]);
+});
+
 test("direct destruction disposes the SDK session before unregistering the wrapper", () => {
   const calls = [];
   const inner = {
@@ -515,6 +901,43 @@ test("direct destruction still disposes when session_shutdown throws synchronous
   assert.equal(wrapper.isAlive(), false);
 });
 
+test("idle timer preserves extension-owned session work until it becomes inactive", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const calls = [];
+  let active = true;
+  const inner = makePromptInner(() => Promise.resolve());
+  inner.subscribe = () => () => {};
+  inner.extensionRunner = {
+    async emit(event) {
+      calls.push(["emit", event]);
+    },
+  };
+  inner.dispose = () => calls.push(["dispose"]);
+  const release = registerSessionLivenessProvider({
+    name: "test-extension",
+    sessionId: "session-1",
+    isActive: () => active,
+  });
+  const wrapper = new AgentSessionWrapper(inner);
+  t.after(release);
+  t.after(() => wrapper.destroy());
+  wrapper.start();
+
+  t.mock.timers.tick(10 * 60 * 1000);
+  await nextTurn();
+  assert.equal(wrapper.isAlive(), true);
+  assert.deepEqual(calls, []);
+
+  active = false;
+  t.mock.timers.tick(10 * 60 * 1000);
+  await nextTurn();
+  assert.equal(wrapper.isAlive(), false);
+  assert.deepEqual(calls, [
+    ["emit", { type: "session_shutdown", reason: "reload" }],
+    ["dispose"],
+  ]);
+});
+
 test("idle timer preserves active work but reaps a run stuck after Stop", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const calls = [];
@@ -532,7 +955,13 @@ test("idle timer preserves active work but reaps a run stuck after Stop", async 
     },
   };
   inner.dispose = () => calls.push(["dispose"]);
+  const release = registerSessionLivenessProvider({
+    name: "test-extension",
+    sessionId: "session-1",
+    isActive: () => true,
+  });
   const wrapper = new AgentSessionWrapper(inner);
+  t.after(release);
   t.after(() => wrapper.destroy());
   wrapper.start();
 
@@ -550,7 +979,7 @@ test("idle timer preserves active work but reaps a run stuck after Stop", async 
   assert.equal(wrapper.isAlive(), false);
   assert.deepEqual(calls, [
     ["abort"],
-    ["emit", { type: "session_shutdown", reason: "quit" }],
+    ["emit", { type: "session_shutdown", reason: "reload" }],
     ["dispose"],
   ]);
 
@@ -578,6 +1007,7 @@ test("direct bash commands use sanitized project operations with current shell s
     getContextUsage: () => null,
     getSteeringMessages: () => [],
     getFollowUpMessages: () => [],
+    clearQueue: () => ({ steering: [], followUp: [] }),
     executeBash: async (command, _onChunk, options) => {
       received = { command, options };
       return { output: "", exitCode: 0 };
@@ -597,4 +1027,31 @@ test("direct bash commands use sanitized project operations with current shell s
   assert.equal(received.command, "echo ready");
   assert.equal(received.options.excludeFromContext, true);
   assert.equal(typeof received.options.operations.exec, "function");
+});
+
+
+test("an MCP preparation failure rejects the unsent prompt and releases admission", async (t) => {
+  let promptCalls = 0;
+  let preparationCalls = 0;
+  const inner = makePromptInner((_message, options) => {
+    promptCalls += 1;
+    options.preflightResult("started");
+    return Promise.resolve();
+  });
+  const log = t.mock.method(console, "error", () => {});
+  const wrapper = new AgentSessionWrapper(inner, { mcpHost: {
+    prepareForPrompt: async () => {
+      if (++preparationCalls === 1) throw new Error("MCP registration failed");
+    },
+    dispose() {},
+  } });
+  t.after(() => wrapper.destroy());
+  await assert.rejects(wrapper.send({ type: "prompt", message: "first" }), /MCP registration failed/);
+  assert.equal(promptCalls, 0, "a failed preparation never sends the message to the SDK");
+  assert.equal(wrapper.isRunning(), false);
+  assert.ok(log.mock.calls.some((call) => call.arguments.join(" ").includes("MCP registration failed")));
+  await wrapper.send({ type: "prompt", message: "second" });
+  await nextTurn();
+  assert.equal(promptCalls, 1);
+  assert.equal(wrapper.isRunning(), false);
 });

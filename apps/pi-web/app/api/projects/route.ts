@@ -14,7 +14,10 @@ function failure(error: unknown) {
 }
 export async function GET(request: Request) {
   if (!isApiRequestAllowed(request)) return Response.json({ error: "Untrusted request" }, { status: 403 });
-  try { return Response.json(await projectWorkspaceList(), { headers: { "Cache-Control": "no-store" } }); }
+  try {
+    const sessionId = new URL(request.url).searchParams.get("sessionId");
+    return Response.json(await projectWorkspaceList(sessionId === null ? undefined : text(sessionId, "sessionId")), { headers: { "Cache-Control": "no-store" } });
+  }
   catch (error) { return failure(error); }
 }
 export async function POST(request: Request) {

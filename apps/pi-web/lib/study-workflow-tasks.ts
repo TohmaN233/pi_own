@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { open, readFile, readdir, rename } from "node:fs/promises";
+import { readdir } from "node:fs/promises";
 import { hostToolContractsCompatible } from "pi-caw/core/execution/host-tool-runner.mjs";
 import { join, resolve } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
@@ -10,6 +10,7 @@ export { assertStudyExplanationGraph } from "./study-workflow-admission";
 import { readExactStudySourceBytes } from "./study-source-bytes";
 import { createStudyWorkflowDomain, studyWorkflowToolContracts, STUDY_WORKFLOW_TOOL_IDENTITIES, type StudyWorkflowBroker } from "./study-workflow-domain";
 import { dispatchCourseWorkflowLaunch, observeCourseWorkflowLaunch, courseWorkflowLaunchCanRetry, resetRefusedCourseWorkflowLaunch, courseWorkflowStartState, type CourseWorkflowLaunchRecord } from "./course-workflow-launch-state";
+import { readPrivateFile, writePrivateFileAtomic } from "./atomic-file";
 
 export const STUDY_WORKFLOW_ID = "study-explanation";
 export type StudyWorkflowPrepareInput = { question: string; sourceIds?: string[] };
@@ -28,7 +29,7 @@ function taskFor(sessionId:string,taskId:string){const task=tasks().get(taskId);
 function storagePaths(){const database=resolve(process.env.PI_LEARNING_HARNESS_DIR||join(getAgentDir(),"learning-harness"),"learning-harness.sqlite");return [database,`${database}-wal`,`${database}-shm`];}
 function domainFor(record:RecordTask){return createStudyWorkflowDomain({...record,storagePaths:storagePaths(),getContext:()=>studyContext(record.sessionId,record.phaseRevision,{reconcilePhase:false}),verifySource:async source=>{await readExactStudySourceBytes(source,256*1024*1024);}});}
 function view(record:RecordTask){return {taskId:record.taskId,workflowId:STUDY_WORKFLOW_ID,question:record.question,sourceCount:record.selectedSources.length,createdAt:record.createdAt,runId:record.runId,startState:courseWorkflowStartState(record),started:record.startState==="confirmed",startError:record.startError,startLookupError:record.startLookupError};}
-async function save(record:RecordTask){const path=join(record.journalDirectory,"host-task.json"),temporary=`${path}.${randomUUID()}.tmp`,handle=await open(temporary,"wx");try{await handle.writeFile(JSON.stringify(record));await handle.sync();}finally{await handle.close();}await rename(temporary,path);}
+async function save(record:RecordTask){const path=join(record.journalDirectory,"host-task.json");try{await writePrivateFileAtomic(path,JSON.stringify(record));}catch(error){console.error("[study-workflow] failed to persist task",{taskId:record.taskId,code:(error as NodeJS.ErrnoException).code,error});throw error;}}
 export function studyWorkflowTaskInputs(record:Pick<RecordTask,"taskId"|"requestId"|"question">){return {taskId:record.taskId,requestId:record.requestId,question:record.question};}
 export async function prepareStudyWorkflowTask(sessionId:string,input:StudyWorkflowPrepareInput){
   if(typeof input.question!=="string"||!input.question.trim()||input.question.length>16000||Object.keys(input).some(key=>!["question","sourceIds"].includes(key)))throw new Error("Provide a bounded current Study question");
@@ -44,7 +45,7 @@ export async function prepareStudyWorkflowTask(sessionId:string,input:StudyWorkf
 export async function restoreStudyWorkflowTasks(sessionId:string){
   const context=await studyContext(sessionId),cwd=resolve(context.project.cwd),directory=root(cwd,context.project.id);let entries;
   try{entries=await readdir(directory,{withFileTypes:true});}catch(error){if((error as NodeJS.ErrnoException).code==="ENOENT")return;throw error;}
-  for(const entry of entries){if(!entry.isDirectory()||entry.isSymbolicLink())continue;const record:RecordTask=JSON.parse(await readFile(join(directory,entry.name,"host-task.json"),"utf8"));if(record.sessionId!==sessionId)continue;
+  for(const entry of entries){if(!entry.isDirectory()||entry.isSymbolicLink())continue;const record:RecordTask=JSON.parse(await readPrivateFile(join(directory,entry.name,"host-task.json")));if(record.sessionId!==sessionId)continue;
     if(record.version!==1||record.projectId!==context.project.id||record.taskId!==entry.name||resolve(record.cwd)!==cwd||resolve(record.taskDirectory)!==join(cwd,".pi","study-workflow-tasks",context.project.id,entry.name)||resolve(record.journalDirectory)!==join(directory,entry.name))throw new Error("Study Workflow private binding is corrupt");
     courseWorkflowStartState(record);if(!tasks().has(record.taskId))tasks().set(record.taskId,{record,domain:domainFor(record)});if(record.runId)registryScope(sessionId).knownRuns.add(record.runId);
   }

@@ -1,3 +1,4 @@
+import { startupRouteRefusal } from "@/lib/startup-route-admission";
 import { NextResponse } from "next/server";
 import { CourseHostError, PdftotextExtractor } from "../../../../../../packages/course-host/src/index.ts";
 import { parseFormDataWithinLimit, RequestBodyTooLargeError } from "@/lib/bounded-form-data";
@@ -14,6 +15,8 @@ export const runtime = "nodejs";
 const MAX_COURSE_REQUEST_BYTES = MAX_COURSE_BYTES + 2 * 1024 * 1024;
 
 export async function GET() {
+  const startupRefusal = startupRouteRefusal("/api/harness"); if (startupRefusal) return startupRefusal;
+
   try {
     return NextResponse.json(getLearningHarness().listCourses().map((version) => courseSummary(version.courseVersionId)));
   } catch (error) {
@@ -23,6 +26,8 @@ export async function GET() {
 }
 
 export async function POST(request: Request) {
+  const startupRefusal = startupRouteRefusal("/api/harness"); if (startupRefusal) return startupRefusal;
+
   try {
     const form = await parseFormDataWithinLimit(request, MAX_COURSE_REQUEST_BYTES);
     const courseId = form.get("courseId");

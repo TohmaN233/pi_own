@@ -4,11 +4,12 @@ import test from "node:test";
 
 test("Demo launcher probes the base health endpoint and opens the session-specific URL", async () => {
   const source = await readFile(new URL("../start-learning-harness.ps1", import.meta.url), "utf8");
-  assert.match(source, /Start-Job -ArgumentList \$baseUrl, \$launchUrl/);
-  assert.match(source, /param\(\[string\] \$healthUrl, \[string\] \$openUrl\)/);
-  assert.match(source, /Invoke-WebRequest -Uri "\$healthUrl\/api\/harness\/status"/);
+  assert.match(source, /Start-Job -ArgumentList \$baseUrl, \$launchUrl, \$startupConfig\.fingerprint/);
+  assert.match(source, /param\(\[string\] \$healthUrl, \[string\] \$openUrl, \[string\] \$expectedFingerprint\)/);
+  assert.match(source, /Invoke-WebRequest -Uri "\$healthUrl\/api\/bootstrap"/);
+  assert.match(source, /\.ready -eq \$true .*\.startup\.fingerprint -eq \$expectedFingerprint/);
   assert.match(source, /Start-Process \$openUrl/);
-  assert.doesNotMatch(source, /"\$launchUrl\/api\/harness\/status"/);
+  assert.doesNotMatch(source, /"\$launchUrl\/api\/(?:bootstrap|harness\/status)"/);
   assert.match(source, /\$demoSeedResult = \(\$demoOutput/);
   assert.doesNotMatch(source, /\$demo = \(\$demoOutput/);
   assert.match(source, /if \(-not \$Demo -and -not \$CheckOnly\) \{/);

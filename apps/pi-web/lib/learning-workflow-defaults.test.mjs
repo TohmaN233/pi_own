@@ -111,7 +111,10 @@ test("portable Study alias adopts defaults without rewriting its archive or impo
     contentHash: files[index].contentHash, delivery: component.delivery ?? "system-instruction", source: { type: "bundled", path: files[index].path } }));
   const catalog = new ResourceCatalog(resources.map(resource => ({ kind: resource.kind, id: resource.id, version: "1.0.0", contentHash: resource.contentHash })));
   const definition = compileModePackDraft({ ...STUDY_RESEARCH_DRAFTS[0], modePackId: "custom.reader.study", revision: 3, instructions: [],
-    components: old.definition.components.map(({ version, contentHash, ...component }) => component), tools: [], systemPrompt: "Portable personal study prompt." }, catalog);
+    components: old.definition.components.map(({ version, contentHash, ...component }) => {
+      void version; void contentHash;
+      return component;
+    }), tools: [], systemPrompt: "Portable personal study prompt." }, catalog);
   const archive = createPortableModePackage({ moduleId: "custom.reader", definition, resources, files, frontend: null,
     projectCapabilities: [], targetPlatform: { os: process.platform, arch: process.arch }, externalDependencies: [],
     runtimeAssets: [{ kind: "harness", id: "study-research", version: "1", entry: files[0].path, contentHash: files[0].contentHash, files: files.filter(file => file.path.startsWith("extensions/")).map(file => file.path) }] });

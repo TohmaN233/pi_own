@@ -5,7 +5,9 @@ import {createJiti} from 'jiti';
 const directory=resolve('../../.artifacts/study-research/sr-diag'),out=resolve('../../.artifacts/study-research/external-live');await mkdir(out,{recursive:true});
 Object.assign(process.env,{PI_CODING_AGENT_DIR:join(directory,'agent'),PI_CODING_AGENT_SESSION_DIR:join(directory,'sessions'),PI_LEARNING_HARNESS_DIR:join(directory,'data'),PI_MODE_PACK_STORE_PATH:join(directory,'packs.json')});
 const jiti=createJiti(import.meta.url,{tsconfigPaths:true}),{searchExternalStudyReferences}=await jiti.import('../lib/study-external-references.ts'),{studyContext}=await jiti.import('../lib/study-research-service.ts'),{getLearningHarness}=await jiti.import('../lib/harness-server.ts');
-const sessionId='01a09515-fab7-731b-9d79-cc55a0a435ca',query='Efron Second thoughts on the bootstrap 2003',context=await studyContext(sessionId);
+const sessionId=process.env.PI_STUDY_FIXTURE_SESSION_ID?.trim();
+if(!sessionId) throw new Error('Set PI_STUDY_FIXTURE_SESSION_ID to a study session in the diagnostic store.');
+const query='Efron Second thoughts on the bootstrap 2003',context=await studyContext(sessionId);
 try {
 const result=await searchExternalStudyReferences({sessionId,expectedPhaseRevision:context.phase.revision,query});
 assert.ok(result.references.some(r=>r.doi==='10.1214/ss/1063994968'));

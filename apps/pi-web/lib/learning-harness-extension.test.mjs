@@ -24,6 +24,23 @@ function text(message) {
   return message.content.filter((block) => block.type === "text").map((block) => block.text).join("\n");
 }
 
+test("SDK custom-message turns use their text for course grounding", () => {
+  const handlers = new Map();
+  const queries = [];
+  const { extension, outboundGate } = createLearningHarnessExtension("custom-session", {
+    findCurrentSession() { return { snapshot: { mode: "student-learn" } }; },
+    searchCurrentCourse(sessionId, query) { queries.push([sessionId, query]); return { packetId: "packet", spans: [] }; },
+    validateCurrentDraft() { throw new Error("not used"); },
+    publishCurrentGroundedAnswer() { throw new Error("not used"); },
+  });
+  extension.factory({ on(event, handler) { handlers.set(event, handler); }, registerTool() {} });
+  const event = { messageType: "custom", message: { content: [{ type: "text", text: "First" }, { type: "text", text: "Second" }] }, systemPrompt: "base", systemPromptOptions: {} };
+  const result = handlers.get("before_agent_start")(event);
+  assert.deepEqual(queries, [["custom-session", "First\nSecond"]]);
+  assert.equal(outboundGate.isActive(), true);
+  assert.match(result.systemPrompt, /Grounding Packet/);
+});
+
 test("grounded extension stages a valid draft, strips intermediate prose, and only emits its receipt message", async (t) => {
   const directory = mkdtempSync(join(tmpdir(), "pi-web-grounded-extension-"));
   const harness = new LearningHarness({ databasePath: join(directory, "learning-harness.sqlite") });
@@ -53,7 +70,7 @@ test("grounded extension stages a valid draft, strips intermediate prose, and on
   const initial = before({ prompt: "What is a variable?", systemPrompt: "base", systemPromptOptions: {} });
   assert.match(initial.systemPrompt, /Grounding Packet/);
   assert.match(initial.systemPrompt, /Mode Pack ID: student-learn/);
-  assert.match(initial.systemPrompt, /plan backward/iu);
+  assert.match(initial.systemPrompt, /Workflow tutor/iu);
   assert.doesNotMatch(initial.systemPrompt, /A variable represents an unknown value/);
   assert.match(initial.message.content, /<untrusted_course_content/);
   assert.match(initial.message.content, /A variable represents an unknown value/);

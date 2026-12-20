@@ -1,6 +1,3 @@
-import { readdirSync } from "fs";
-import path from "path";
-import { runtimeHomeDirectory } from "./runtime-home";
 import { getAdditionalAllowedRoots, normalizeSlashes } from "./allowed-roots";
 import { isExistingPathWithinRoots, isPathWithinRoots } from "./path-security";
 import { listAllSessions } from "./session-reader";
@@ -29,18 +26,6 @@ export async function getAllowedFileRoots(): Promise<Set<string>> {
     // The project root (main repo shared by all worktrees) is browsable too —
     // the project dropdown lists it even when only worktrees have sessions.
     if (s.projectRoot) roots.add(normalizeSlashes(s.projectRoot));
-  }
-
-  // Also allow ~/pi-cwd-* directories created by the default-cwd endpoint.
-  try {
-    const homeDirectory = runtimeHomeDirectory();
-    for (const name of readdirSync(homeDirectory)) {
-      if (/^pi-cwd-\d{8}$/.test(name)) {
-        roots.add(normalizeSlashes(path.join(homeDirectory, name)));
-      }
-    }
-  } catch {
-    // ignore if home is unreadable
   }
 
   for (const root of getAdditionalAllowedRoots()) roots.add(root);

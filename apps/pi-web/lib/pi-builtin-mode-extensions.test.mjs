@@ -47,7 +47,7 @@ test("native scripts retain Host tool admission and cannot reach inactive raw to
   const previousFetch = globalThis.fetch;
   globalThis.fetch = async () => { throw new Error("Provider/network calls are forbidden in this test"); };
   let session;
-  t.after(async () => { session?.dispose(); globalThis.fetch = previousFetch; await rm(root, { recursive: true, force: true }); });
+  t.after(async () => { session?.dispose(); globalThis.fetch = previousFetch; await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });
   const faux = createFauxCore({});
   const credentials = AuthStorage.inMemory();
   await credentials.modify("faux", async () => ({ type: "api_key", key: "fixture" }));
@@ -98,7 +98,7 @@ test("ordinary conversations persist independent native switches without binding
     globalThis.__piLearningHarness?.close(); globalThis.__piLearningHarness = undefined;
     globalThis.fetch = previousFetch;
     for (const [key, value] of Object.entries(saved)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
-    await rm(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
   ({ session: live } = await rpc.startRpcSession("native-switch-fixture", "", root, { toolNames: ["read", "codemode"] }));
   const sessionId = live.sessionId, modelId = live.inner.model.id;
@@ -110,20 +110,20 @@ test("ordinary conversations persist independent native switches without binding
   assert.equal((await getSessionModeSettings(sessionId)).modePackId, null);
   const first = live;
   ({ session: live } = await rpc.setRpcSessionTools(sessionId, file, ["read", "tool_search"]));
-  assert.notEqual(live, first);
+  assert.equal(live, first, "registered built-ins switch without rebuilding the session");
   assert.equal(live.sessionId, sessionId);
   assert.equal(live.inner.model.id, modelId);
   assert.ok(live.inner.getActiveToolNames().includes("tool_search"));
-  assert.ok(!live.inner.getAllTools().some((tool) => tool.name === "codemode"));
+  assert.ok(!live.inner.getActiveToolNames().includes("codemode"));
   const settings = await getSessionModeSettings(sessionId);
   assert.equal(settings.modePackId, null);
   assert.deepEqual(settings.tools, ["read", "tool_search"]);
   await live.shutdown();
   ({ session: live } = await rpc.startRpcSession(sessionId, file, undefined));
   assert.ok(live.inner.getActiveToolNames().includes("tool_search"));
-  assert.ok(!live.inner.getAllTools().some((tool) => tool.name === "codemode"));
+  assert.ok(!live.inner.getActiveToolNames().includes("codemode"));
   ({ session: live } = await rpc.setRpcSessionTools(sessionId, file, ["read", "codemode"]));
   assert.ok(live.inner.getActiveToolNames().includes("codemode"));
-  assert.ok(!live.inner.getAllTools().some((tool) => tool.name === "tool_search"));
+  assert.ok(!live.inner.getActiveToolNames().includes("tool_search"));
   assert.equal((await getSessionModeSettings(sessionId)).modePackId, null);
 });
